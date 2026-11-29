@@ -89,7 +89,12 @@ def test_prompt_renders_deadlines_in_the_configured_zone(cfg):
     ):
         conn.execute(stmt)
     conn.execute("INSERT INTO courses VALUES (1,'SE 3351A','Test','2026F','Prof')")
-    conn.execute("INSERT INTO assignments VALUES (1,1,'Lab 4','2026-11-27T22:00:00.000Z','open',NULL)")
+    # Relative to today: a deadline ~2 days out, stored as UTC. A fixed date
+    # silently falls out of the 7-day window as the clock advances.
+    from agent.timeutil import now_local
+    due = (now_local(cfg) + dt.timedelta(days=2)).astimezone(dt.timezone.utc)
+    due_s = due.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    conn.execute("INSERT INTO assignments VALUES (1,1,'Lab 4',?,'open',NULL)", (due_s,))
 
     class FakeDB:
         pass
@@ -99,5 +104,6 @@ def test_prompt_renders_deadlines_in_the_configured_zone(cfg):
     prompt = build_system_prompt(cfg, fake, 1)
     assert "TIMEZONE RULE" in prompt
     line = next(l for l in prompt.splitlines() if "Lab 4" in l and "assignment" in l)
-    assert "Fri Nov 27, 2026 17:00" in line
-    assert "00:00" not in line
+    # Must be the UTC instant converted to the CONFIGURED zone, not the raw Z.
+    from agent.timeutil import fmt_local
+    assert fmt_local(due_s, cfg) in line

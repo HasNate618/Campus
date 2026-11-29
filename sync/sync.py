@@ -1460,7 +1460,11 @@ class SyncEngine:
         logs.mkdir(parents=True, exist_ok=True)
         markdown, generated_by = make_digest(self.cfg, self.model, report)
         (logs / "digest.md").write_text(markdown)
-        meta = {"generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        # The container runs UTC and the browser does not know that. Stamp the
+        # artifact explicitly as UTC so every consumer can convert it; a naive
+        # '2026-11-29T10:03:14' was displayed as 10am for a 5am EST digest.
+        meta = {"generated_at": datetime.datetime.now(datetime.timezone.utc)
+                .isoformat(timespec="seconds"),
                 "generated_by": generated_by}
         (logs / "digest.meta.json").write_text(json.dumps(meta))
 

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { CalendarDays, Home, Settings } from "lucide-react";
 import { ZenMarkdown } from "@/lib/ZenMarkdown";
@@ -5,7 +6,7 @@ import { api } from "@/api/client";
 import { useSWR } from "@/lib/useSWR";
 import { CalendarCard } from "@/components/CalendarCard";
 import { SyncCard } from "@/components/SyncCard";
-import { eventDayKey, fmtDateTime, fmtRelative, fmtTime } from "@/lib/format";
+import { eventDayKey, fmtDateTime, fmtDateTimeInZone, fmtTime } from "@/lib/format";
 import type { Event } from "@/types";
 
 type Digest = {
@@ -28,6 +29,14 @@ export function TodayPage() {
 		api.digest,
 		null,
 	);
+	// The digest artifact is stamped by the UTC container. Fetch the server's
+	// configured zone so the label shows 05:03 EST, not 10:03 UTC.
+	const [digestZone, setDigestZone] = useState<string | null>(null)
+	useEffect(() => {
+		api.syncStatus()
+			.then((s) => setDigestZone(s.auto_sync?.timezone ?? null))
+			.catch(() => {})
+	}, [])
 	const [events, eventsLoading] = useSWR<Event[]>(
 		"events-next-7",
 		api.eventsNext7,
@@ -81,7 +90,7 @@ export function TodayPage() {
 											color: "var(--text-3)",
 										}}
 									>
-										{fmtRelative(digest.generated_at)}
+										{fmtDateTimeInZone(digest.generated_at, digestZone)}
 									</span>
 								)}
 							</p>
