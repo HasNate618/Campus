@@ -95,17 +95,33 @@ def test_text_grade_is_listed_not_summed():
     assert rows[381242]["reason"] == "not graded"
 
 
-def test_final_grade_row_sorts_last_and_catalog_order_survives():
-    """The list is read top-down by a student: catalog order, final grade last.
+def test_rows_group_under_their_category_and_final_grade_sorts_last():
+    """The list is read top-down by a student.
 
-    It used to sort by grade-object id, which put a 343998 final grade above
-    379343 Assignment 01 — the number they already saw in the header, first.
+    It used to sort by grade-object id, which put the 343998 final grade above
+    379343 Assignment 01 — the number they had already seen in the header, first.
+    It then kept raw catalogue order, which stranded the child of a category
+    below unrelated rows because D2L returns valued items before unvalued ones.
     """
     out = compute_standing(ECE_ITEMS + [ECE_FINAL_ITEM], ECE_VALUES)
     names = [r["name"] for r in out["rows"]]
-    assert names[-1] == "Final Calculated Grade"
-    assert names[0] == "Assignment 01"
-    assert names.index("Assignments") < names.index("Midterm Exam")
+    assert names == ["Assignments", "Assignment 01", "Midterm Exam",
+                     "Lecture slides sign-in", "Final Calculated Grade"]
+
+
+def test_ungraded_child_still_sits_directly_under_its_category():
+    items = [
+        item(1, "Category", grade_type="category"),
+        item(2, "Graded", parent=1, weight=50.0),
+        item(3, "Ungraded", parent=1, weight=50.0),
+        item(4, "Standalone", weight=10.0),
+    ]
+    values = [value(1, 90.0, 100.0, 45.0, 50.0),
+              value(2, 90.0, 100.0, 45.0, 50.0),
+              value(4, 80.0, 100.0, 8.0, 10.0)]
+    out = compute_standing(items, values)
+    assert [r["name"] for r in out["rows"]] == [
+        "Category", "Graded", "Ungraded", "Standalone"]
 
 
 # ── SE 3309A: flat weights, no categories, no final grade ────────────────

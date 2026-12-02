@@ -207,6 +207,7 @@ def compute_standing(
             "is_hidden": bool(item.get("is_hidden")),
             "is_category": gid in category_ids,
             "is_nested": is_nested,
+            "parent_category_id": int(parent_id) if is_nested else None,
             "counted": counted,
             "reason": reason,
         })
@@ -235,11 +236,11 @@ def compute_standing(
         if td > 0:
             pct, method = 100.0 * tn / td, "points"
 
-    # Keep the catalog's own order (that is what the LMS shows), with the final
-    # grade last: it restates the headline, so it belongs at the bottom, not at
-    # the top of the list the student is reading. `sort` is stable, so this only
-    # moves finalgrade rows.
-    rows.sort(key=lambda r: r["grade_type"] == "finalgrade")
+    # Catalogue order, but each category is followed by its own children: the
+    # LMS returns valued items before unvalued ones, which left ungraded
+    # 'Assignment 02' stranded below unrelated rows instead of under the
+    # 'Assignments' category it rolls up into.
+    rows = _group_rows(rows)
 
     coverage = None
     if total_weight > 0:
@@ -255,6 +256,40 @@ def compute_standing(
         "final": final,
         "rows": rows,
     }
+
+
+def _group_rows(rows: list[dict]) -> list[dict]:
+    """Catalogue order, with each category's children directly beneath it.
+
+    Ordering is presentation, but it is the difference between a readable
+    gradebook and a list where an ungraded assignment sits four rows away from
+    the category it rolls up into. The final grade sorts last because it
+    restates the headline, and `sort` is stable so nothing else moves.
+    """
+    children: dict[int, list[dict]] = {}
+    for row in rows:
+        parent = row.get("parent_category_id")
+        if row.get("is_nested") and parent is not None:
+            children.setdefault(int(parent), []).append(row)
+
+    out: list[dict] = []
+    placed: set[int] = set()
+    for row in rows:
+        if row.get("is_nested"):
+            continue  # emitted under its category instead
+        out.append(row)
+        placed.add(row["brightspace_grade_object_id"])
+        for child in children.get(row["brightspace_grade_object_id"], []):
+            out.append(child)
+            placed.add(child["brightspace_grade_object_id"])
+    # A nested row whose category was never returned must still be visible —
+    # dropping a grade because its parent is missing would be worse than a
+    # slightly odd order.
+    for row in rows:
+        if row["brightspace_grade_object_id"] not in placed:
+            out.append(row)
+    out.sort(key=lambda r: r["grade_type"] == "finalgrade")
+    return out
 
 
 def read_course_grades(conn, course_id: int) -> dict:
