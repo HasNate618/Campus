@@ -784,7 +784,10 @@ def _assignment_grade(assignment: dict) -> dict | None:
         (assignment["course_id"], gid))
     if not r or r["points_numerator"] is None:
         return None
-    num, den = r["points_numerator"], r["points_denominator"]
+    # same two-decimal clip as the gradebook rows: the LMS leaves a repeating
+    # tail when a category is split evenly (98.3333333333 / 100)
+    num, den = round(r["points_numerator"], 2), r["points_denominator"]
+    den = round(den, 2) if den is not None else None
     pct = (100.0 * num / den) if den else None
     return {"earned": num, "out_of": den,
             "pct": round(pct, 2) if pct is not None else None,

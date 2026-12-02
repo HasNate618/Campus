@@ -62,6 +62,20 @@ def grade_type_name(raw: Any) -> str:
         return "other"
 
 
+def _points(raw: Any) -> float | None:
+    """A score, clipped to the precision a human reads.
+
+    D2L divides and hands back the remainder: "Assignment" in one course
+    arrives as 98.3333333333 / 100 because five items share a 25% category.
+    Two decimals keep 88.67 and 4.75 exact while dropping the repeating tail,
+    which is an artefact of the division, not information about the grade.
+    Applied at the row boundary only — the weights and weighted sums that the
+    standing is computed from stay exactly as the LMS sent them.
+    """
+    n = _num(raw)
+    return None if n is None else round(n, 2)
+
+
 def _num(raw: Any) -> float | None:
     if raw is None or isinstance(raw, bool):
         return None
@@ -143,8 +157,8 @@ def compute_standing(
             reason = "final grade"
             final = {
                 "displayed_grade": value.get("displayed_grade"),
-                "points_numerator": numerator,
-                "points_denominator": denominator,
+                "points_numerator": _points(numerator),
+                "points_denominator": _points(denominator),
                 "weighted_numerator": weighted_num,
                 "weighted_denominator": weighted_den,
             }
@@ -194,8 +208,8 @@ def compute_standing(
             "category": (by_id[int(parent_id)].get("name") if is_nested else None),
             "weight": weight,
             "max_points": _num(item.get("max_points")),
-            "points_numerator": numerator,
-            "points_denominator": denominator,
+            "points_numerator": _points(numerator),
+            "points_denominator": _points(denominator),
             "weighted_numerator": weighted_num,
             "weighted_denominator": weighted_den,
             "pct": pct,

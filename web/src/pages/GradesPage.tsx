@@ -16,9 +16,14 @@ function weightText(w: number | null): string {
   return w === null ? '—' : `${Number(w.toFixed(1))}%`
 }
 
+/** Two decimals at most: D2L sends 98.3333333333 for an evenly split category. */
+function trim2(n: number): string {
+  return String(Math.round(n * 100) / 100)
+}
+
 function pointsText(row: GradeRow): string {
   if (row.points_numerator === null || row.points_denominator === null) return '—'
-  return `${row.points_numerator} / ${row.points_denominator}`
+  return `${trim2(row.points_numerator)} / ${trim2(row.points_denominator)}`
 }
 
 /**

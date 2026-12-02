@@ -124,6 +124,25 @@ def test_ungraded_child_still_sits_directly_under_its_category():
         "Category", "Graded", "Ungraded", "Standalone"]
 
 
+def test_scores_are_clipped_to_two_decimals():
+    """D2L divides when a category is split evenly: 98.3333333333 / 100.
+
+    The tail is arithmetic noise, not precision. Two decimals keep 88.67 and
+    4.75 exact, and the weights the standing is computed from are untouched —
+    rounding those would move the percentage.
+    """
+    items = [item(1, "Assignment", grade_type="category", weight=25.0),
+             item(2, "Assignment 1", parent=1, weight=20.0)]
+    values = [value(1, 98.3333333333, 100.0, 24.583333333333, 25.0),
+              value(2, 98.3333333333, 100.0, 98.3333333333, 100.0)]
+    out = compute_standing(items, values)
+    category = next(r for r in out["rows"] if r["name"] == "Assignment")
+    assert category["points_numerator"] == 98.33
+    assert category["points_denominator"] == 100.0
+    # the arithmetic is done on the LMS numbers, so the standing is unchanged
+    assert out["pct"] == pytest.approx(98.3333333333, abs=0.0001)
+
+
 # ── SE 3309A: flat weights, no categories, no final grade ────────────────
 SE3309_ITEMS = [
     item(379176, "Assignment 1", weight=5.0, max_points=20),
