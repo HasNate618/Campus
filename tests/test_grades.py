@@ -95,6 +95,19 @@ def test_text_grade_is_listed_not_summed():
     assert rows[381242]["reason"] == "not graded"
 
 
+def test_final_grade_row_sorts_last_and_catalog_order_survives():
+    """The list is read top-down by a student: catalog order, final grade last.
+
+    It used to sort by grade-object id, which put a 343998 final grade above
+    379343 Assignment 01 — the number they already saw in the header, first.
+    """
+    out = compute_standing(ECE_ITEMS + [ECE_FINAL_ITEM], ECE_VALUES)
+    names = [r["name"] for r in out["rows"]]
+    assert names[-1] == "Final Calculated Grade"
+    assert names[0] == "Assignment 01"
+    assert names.index("Assignments") < names.index("Midterm Exam")
+
+
 # ── SE 3309A: flat weights, no categories, no final grade ────────────────
 SE3309_ITEMS = [
     item(379176, "Assignment 1", weight=5.0, max_points=20),

@@ -4094,6 +4094,22 @@
     opacity: 0.55;
   }
 
+  /* a category's children are indented under it: the category row carries the
+     course-level weight, the child carries its share of the category */
+  .grade-item.nested {
+    padding-left: 16px;
+    border-left: 1px solid var(--glass-border);
+    margin-left: 3px;
+  }
+
+  .grade-item.is-category .grade-item-name {
+    font-weight: 700;
+  }
+
+  .grade-item.is-category {
+    margin-top: 4px;
+  }
+
   .grade-item-main {
     flex: 1;
     min-width: 0;

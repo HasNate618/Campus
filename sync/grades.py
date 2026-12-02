@@ -235,9 +235,11 @@ def compute_standing(
         if td > 0:
             pct, method = 100.0 * tn / td, "points"
 
-    # Keep the catalog's own order (that is what the LMS shows); the caller
-    # groups by `category` for display.
-    rows.sort(key=lambda r: r["brightspace_grade_object_id"])
+    # Keep the catalog's own order (that is what the LMS shows), with the final
+    # grade last: it restates the headline, so it belongs at the bottom, not at
+    # the top of the list the student is reading. `sort` is stable, so this only
+    # moves finalgrade rows.
+    rows.sort(key=lambda r: r["grade_type"] == "finalgrade")
 
     coverage = None
     if total_weight > 0:

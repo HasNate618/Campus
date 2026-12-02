@@ -10,6 +10,11 @@ function pctText(pct: number | null): string {
   return pct === null || pct === undefined ? '—' : `${pct.toFixed(1)}%`
 }
 
+/** D2L hands back 33.333333333 for a third of a category. Show 33.3. */
+function weightText(w: number): string {
+  return `${Number(w.toFixed(1))}%`
+}
+
 function pointsText(row: GradeRow): string {
   if (row.points_numerator === null || row.points_denominator === null) {
     return row.reason === 'not graded' ? 'not graded' : '—'
@@ -59,16 +64,27 @@ function CourseRow({ course, open }: { course: CourseGrades; open: boolean }) {
         )}
         {course.rows.map((row) => (
           <div
-            className={`grade-item${row.counted ? '' : ' muted'}`}
+            className={
+              'grade-item' +
+              (row.counted ? '' : ' muted') +
+              (row.is_nested ? ' nested' : '') +
+              (row.is_category ? ' is-category' : '')
+            }
             key={row.brightspace_grade_object_id}
           >
             <div className="grade-item-main">
-              <div className="grade-item-name">
-                {row.category ? `${row.category} · ` : ''}
-                {row.name}
-              </div>
+              {/* A nested item already sits under its category, so repeating
+                  the category name on every child row was pure noise. */}
+              <div className="grade-item-name">{row.name}</div>
               <div className="grade-item-sub">
-                {row.weight !== null && <span>weight {row.weight}%</span>}
+                {row.weight !== null && (
+                  <span>
+                    {row.is_nested && row.category
+                      ? `${weightText(row.weight)} of ${row.category}`
+                      : `weight ${weightText(row.weight)}`}
+                  </span>
+                )}
+                {row.is_category && <span>category total</span>}
                 {row.reason && <span>{row.reason}</span>}
                 {row.is_hidden && <span>hidden from students</span>}
               </div>
