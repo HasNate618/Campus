@@ -114,6 +114,12 @@ def build_report(*, run_id: int, started_at: str, finished_at: str,
         elif kind == "syllabus":
             href = content_href(course, d.get("file_id"), d.get("node_id"), d.get("path"))
             detail = "Syllabus updated"
+        elif kind == "grade":
+            # A new score is the most actionable thing a sync can find, so it
+            # gets a card and links straight to the expanded course row.
+            href = f"/grades?course={cid}"
+            detail = (f"New grade: {d.get('grade')}" if d.get("grade")
+                      else "Graded")
         else:
             continue
         seen_courses.add(cid)

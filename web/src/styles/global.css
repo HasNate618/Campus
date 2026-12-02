@@ -3986,6 +3986,173 @@
 
 }
 
+  /* ---------- grades (global page; deliberately not a course tab) ---------- */
+  .page-grades {
+    max-width: 980px;
+  }
+
+  .grade-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .grade-course {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--glass-edge);
+  }
+
+  .grade-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    cursor: pointer;
+    list-style: none;
+    flex-wrap: wrap;
+  }
+
+  /* the default triangle is inconsistent across browsers; a chevron is not */
+  .grade-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .grade-summary::before {
+    content: "›";
+    color: var(--text-2);
+    font-size: 15px;
+    line-height: 1;
+    transform: rotate(0deg);
+    transition: transform 120ms ease;
+  }
+
+  .grade-course[open] > .grade-summary::before {
+    transform: rotate(90deg);
+  }
+
+  .grade-summary:hover {
+    background: var(--glass-bg-strong);
+    border-radius: var(--radius-card);
+  }
+
+  .grade-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    flex: none;
+  }
+
+  .grade-code {
+    font-weight: 700;
+    font-size: 13.5px;
+    letter-spacing: 0.01em;
+  }
+
+  /* tabular figures: the column must not shimmer when a grade changes */
+  .grade-standing {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    font-size: 15px;
+    min-width: 64px;
+  }
+
+  .grade-note {
+    color: var(--text-2);
+    font-size: 12px;
+    margin-left: auto;
+    text-align: right;
+  }
+
+  .grade-estimate {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .grade-items {
+    border-top: 1px solid var(--glass-border);
+    padding: 4px 14px 10px;
+  }
+
+  .grade-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 0;
+    border-top: 1px solid var(--glass-border);
+  }
+
+  .grade-item:first-child {
+    border-top: none;
+  }
+
+  /* an ungraded, bonus, nested or excluded row still shows — dimmed, because
+     it explains the total without moving it */
+  .grade-item.muted {
+    opacity: 0.55;
+  }
+
+  .grade-item-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .grade-item-name {
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .grade-item-sub {
+    display: flex;
+    gap: 8px;
+    color: var(--text-2);
+    font-size: 11.5px;
+    flex-wrap: wrap;
+  }
+
+  .grade-item-score {
+    display: flex;
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    flex: none;
+  }
+
+  .grade-item-points {
+    color: var(--text-2);
+  }
+
+  .grade-item-pct {
+    font-weight: 600;
+    min-width: 52px;
+    text-align: right;
+  }
+
+  .grade-foot {
+    color: var(--text-2);
+    font-size: 12px;
+    margin-top: 14px;
+    line-height: 1.5;
+  }
+
+  @media (max-width: 640px) {
+    .grade-note {
+      margin-left: 0;
+      text-align: left;
+      flex-basis: 100%;
+      order: 3;
+    }
+
+    .grade-item-points {
+      display: none;
+    }
+  }
+
 /* ── unlayered overrides (must live OUTSIDE @layer components) ── */
 /* highlight.js ships its github-dark theme UNLAYERED, and per cascade
    layers unlayered rules beat layered ones regardless of specificity —

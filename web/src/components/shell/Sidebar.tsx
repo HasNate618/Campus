@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
 	CalendarDays,
+	GraduationCap,
 	Home,
 	PanelLeftClose,
 	PanelLeftOpen,
@@ -24,6 +25,7 @@ const AUTO_COLLAPSE = "(max-width: 900px) and (pointer: fine)" as const;
 const NAV = [
 	{ to: "/", label: "Home", icon: Home, end: true },
 	{ to: "/schedule", label: "Schedule", icon: CalendarDays, end: true },
+	{ to: "/grades", label: "Grades", icon: GraduationCap, end: true },
 ];
 
 export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {

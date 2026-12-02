@@ -262,6 +262,72 @@ def seed_demo(conn: sqlite3.Connection, cfg) -> dict:
             (course_id, title, desc, _iso(days), weight, status, weight),
         )
 
+    # ── grades (so the Grades page has something to show in demo mode) ───
+    # One course-level category with two graded items inside it, one ungraded
+    # item, and a partial mark — the shape the real gradebook takes, so a demo
+    # shows coverage and an estimate rather than a lone number.
+    conn.execute(
+        """INSERT INTO grade_items (course_id, brightspace_grade_object_id, name,
+                                  grade_type, weight, max_points)
+           VALUES (?, 900001, 'Coursework', 'category', NULL, NULL)""",
+        (course_id,))
+    demo_grades = (
+        # object id, name, weight, max points, earned, denominator
+        (900002, "Reflection 1", 6.0, 20.0, 18.0, 20.0),
+        (900003, "Problem Set 2", 8.0, 40.0, 35.0, 40.0),
+        (900004, "Project Proposal", 9.0, 20.0, 16.0, 20.0),
+        (900005, "Final Exam", 60.0, 100.0, None, None),
+    )
+    for gid, gname, weight, max_points, earned, out_of in demo_grades:
+        parent = None if gname == "Final Exam" else 900001
+        conn.execute(
+            """INSERT INTO grade_items (course_id, brightspace_grade_object_id,
+                   name, grade_type, weight, max_points, parent_category_id)
+               VALUES (?,?,?,'numeric',?,?,?)""",
+            (course_id, gid, gname, weight, max_points, parent))
+        item_id = conn.execute(
+            "SELECT id FROM grade_items WHERE course_id=? AND brightspace_grade_object_id=?",
+            (course_id, gid)).fetchone()[0]
+        if earned is None:
+            continue  # ungraded: the row exists, the value does not
+        pct = 100.0 * earned / out_of
+        conn.execute(
+            """INSERT INTO grade_values (grade_item_id, points_numerator,
+                   points_denominator, displayed_grade)
+               VALUES (?,?,?,?)""",
+            (item_id, earned, out_of, f"{pct:.4g} %"))
+    # the category row is what the standing sums; its Weighted* mirrors what
+    # D2L reports for a category (the course-level contribution)
+    cat_id = conn.execute(
+        "SELECT id FROM grade_items WHERE course_id=? AND brightspace_grade_object_id=900001",
+        (course_id,)).fetchone()[0]
+    conn.execute(
+        """INSERT INTO grade_values (grade_item_id, points_numerator,
+               points_denominator, weighted_numerator, weighted_denominator,
+               displayed_grade)
+           VALUES (?, 69.0, 80.0, 34.5, 40.0, '86.25 %')""",
+        (cat_id,))
+    for gid, earned, out_of, weight in ((900002, 18.0, 20.0, 6.0),
+                                        (900003, 35.0, 40.0, 8.0),
+                                        (900004, 16.0, 20.0, 9.0)):
+        item_id = conn.execute(
+            "SELECT id FROM grade_items WHERE course_id=? AND brightspace_grade_object_id=?",
+            (course_id, gid)).fetchone()[0]
+        pct = earned / out_of
+        conn.execute(
+            """UPDATE grade_values SET weighted_numerator=?, weighted_denominator=?
+               WHERE grade_item_id=?""",
+            (pct * weight, weight, item_id))
+    # Link the demo assignments to their grade items the way a synced folder
+    # does, and give points the same meaning the LMS does (max points).
+    for title, gid, max_points in (("Reflection 1", 900002, 20.0),
+                                   ("Problem Set 2", 900003, 40.0),
+                                   ("Project Proposal", 900004, 20.0)):
+        conn.execute(
+            "UPDATE assignments SET brightspace_grade_item_id=?, points=?"
+            " WHERE course_id=? AND title=?",
+            (gid, max_points, course_id, title))
+
     # ── announcements ────────────────────────────────────────────────────
     for title, body, days in (
         ("Welcome to the fictional demo", "This course exists only to show the "

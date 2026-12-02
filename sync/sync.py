@@ -162,7 +162,8 @@ class SyncEngine:
         self.model = model or cfg.llm_model  # --model flag overrides config
         self.stats = {"courses_processed": 0, "files_new": 0,
                       "files_changed": 0, "announcements_new": 0,
-                      "facts_added": 0, "pdfs_extracted": 0}
+                      "facts_added": 0, "pdfs_extracted": 0,
+                      "grade_values_changed": 0}
         self.deltas: list[dict] = []  # for the AI digest
         # Hard extraction failures for this run. Deliberate skips (oversize,
         # long scan, unsupported type) are not failures and stay out.
@@ -761,7 +762,149 @@ class SyncEngine:
                 "points": assessment.get("ScoreDenominator"),
                 "attachments_json": json.dumps(attachments) if attachments else None,
                 "availability_json": json.dumps(availability) if availability else None,
+                # the dropbox folder names its grade item, so a score can link
+                # back to the assignment exactly instead of by title
+                "brightspace_grade_item_id": f.get("GradeItemId"),
             })
+
+    # ── grades (read-only projection of the LMS gradebook) ───────────────
+    def sync_grades(self, course_id: int, org_unit: int) -> None:
+        """Pull the gradebook: item catalog, my values, and the final grade.
+
+        Values are the only thing that must exist — a course with no gradebook
+        answers 404 and is skipped. Items and the final grade are best-effort:
+        a student who can read their own values may still not be allowed to
+        read the item catalog (grades can be set to hide maximum points), and
+        that must not lose the scores.
+
+        The final grade arrives from its own endpoint as a grade object of its
+        own (GradeObjectType 7), so it is stored like any other row rather than
+        in a third table: one read path, no extra LMS call at read time.
+        """
+        from sync.grades import grade_type_name
+
+        try:
+            values = self.client.get(
+                self.client.le(org_unit, "/grades/values/myGradeValues/"))
+        except D2LError:
+            return
+        if not isinstance(values, list):
+            return
+
+        items: list = []
+        catalog_ok = False
+        try:
+            got = self.client.get(self.client.le(org_unit, "/grades/"))
+            if isinstance(got, list):
+                items = got
+                catalog_ok = True
+        except D2LError:
+            pass
+        # Category names come from their own endpoint when the catalog omits
+        # a category object that has children (an empty category has no value
+        # row either, so this is the only place it can be seen).
+        try:
+            cats = self.client.get(self.client.le(org_unit, "/grades/categories/"))
+            if isinstance(cats, list):
+                known = {i.get("Id") for i in items}
+                for cat in cats:
+                    if cat.get("Id") not in known:
+                        items.append({"Id": cat.get("Id"), "Name": cat.get("Name"),
+                                      "GradeType": "Category",
+                                      "Weight": cat.get("Weight")})
+        except D2LError:
+            pass
+        try:
+            final = self.client.get(
+                self.client.le(org_unit, "/grades/final/values/myGradeValue"))
+            if isinstance(final, dict) and final.get("GradeObjectIdentifier"):
+                values = list(values) + [final]
+        except D2LError:
+            pass  # no final grade configured for this course — normal
+
+        meta = {i.get("Id"): i for i in items if i.get("Id") is not None}
+        seen: set[int] = set()
+        changed = 0
+        for v in values:
+            if not isinstance(v, dict):
+                continue
+            raw_id = v.get("GradeObjectIdentifier")
+            try:
+                gid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            seen.add(gid)
+            item = meta.get(gid) or {}
+            raw_cat = item.get("CategoryId")
+            try:
+                parent = int(raw_cat) if raw_cat not in (None, 0) else None
+            except (TypeError, ValueError):
+                parent = None
+            type_raw = item.get("GradeType", v.get("GradeObjectType"))
+            comments = v.get("Comments") or {}
+            item_row = self.db.upsert_grade_item(course_id, {
+                "brightspace_grade_object_id": gid,
+                "name": item.get("Name") or v.get("GradeObjectName") or "",
+                "grade_type": grade_type_name(type_raw),
+                "weight": item.get("Weight"),
+                "max_points": item.get("MaxPoints") or v.get("PointsDenominator"),
+                "parent_category_id": parent,
+                "is_bonus": item.get("IsBonus"),
+                "exclude_from_final": item.get("ExcludeFromFinalGradeCalculation"),
+                "is_hidden": item.get("IsHidden"),
+            })
+            if item_row and self.db.upsert_grade_value(item_row, {
+                "points_numerator": v.get("PointsNumerator"),
+                "points_denominator": v.get("PointsDenominator"),
+                "weighted_numerator": v.get("WeightedNumerator"),
+                "weighted_denominator": v.get("WeightedDenominator"),
+                "displayed_grade": v.get("DisplayedGrade"),
+                "comments": comments.get("Text") if isinstance(comments, dict) else None,
+                "last_modified": v.get("LastModified"),
+            }):
+                changed += 1
+                self.stats["grade_values_changed"] += 1
+                self.deltas.append({
+                    "kind": "grade",
+                    "course_id": course_id,
+                    "title": item.get("Name") or v.get("GradeObjectName") or "",
+                    "grade": v.get("DisplayedGrade"),
+                })
+
+        # Catalog rows with no value are still real (an ungraded assignment is
+        # exactly what a student wants to see). Register them so the gradebook
+        # shows what exists, not only what is scored.
+        for gid, item in meta.items():
+            if gid in seen:
+                continue
+            raw_cat = item.get("CategoryId")
+            try:
+                parent = int(raw_cat) if raw_cat not in (None, 0) else None
+            except (TypeError, ValueError):
+                parent = None
+            self.db.upsert_grade_item(course_id, {
+                "brightspace_grade_object_id": int(gid),
+                "name": item.get("Name") or "",
+                "grade_type": grade_type_name(item.get("GradeType")),
+                "weight": item.get("Weight"),
+                "max_points": item.get("MaxPoints"),
+                "parent_category_id": parent,
+                "is_bonus": item.get("IsBonus"),
+                "exclude_from_final": item.get("ExcludeFromFinalGradeCalculation"),
+                "is_hidden": item.get("IsHidden"),
+            })
+            seen.add(int(gid))
+
+        dropped = 0
+        # Only prune against a catalog we actually received. A 403 on /grades/
+        # (an instructor can hide the item list while scores stay visible) would
+        # otherwise delete every ungraded item and leave the course looking like
+        # it has three assignments instead of twelve.
+        if catalog_ok:
+            dropped = self.db.drop_missing_grade_items(course_id, seen)
+        if changed or dropped:
+            print(f"    grades: {len(seen)} items, {changed} value(s) changed"
+                  + (f", {dropped} dropped" if dropped else ""), flush=True)
 
     # ── news (announcements) ────────────────────────────────────────────
     def sync_news(self, course_id: int, org_unit: int) -> None:
@@ -1305,6 +1448,7 @@ class SyncEngine:
                     self.sync_embedded(course["id"], org_unit, course_dir)
                     self.sync_module_media(course["id"], org_unit, course_dir)
                     self.sync_dropbox(course["id"], org_unit)
+                    self.sync_grades(course["id"], org_unit)
                     self.sync_news(course["id"], org_unit)
                     self.sync_syllabus(course["id"], org_unit, course_dir)
                 except Exception as e:
@@ -1343,10 +1487,12 @@ class SyncEngine:
                 d_files = self.stats["files_new"] - _snap["files_new"]
                 d_changed = self.stats["files_changed"] - _snap["files_changed"]
                 d_ann = self.stats["announcements_new"] - _snap["announcements_new"]
+                d_grades = self.stats["grade_values_changed"] - _snap["grade_values_changed"]
                 parts = []
                 if d_files: parts.append(f"{d_files} new file{'s' if d_files != 1 else ''}")
                 if d_changed: parts.append(f"{d_changed} changed")
                 if d_ann: parts.append(f"{d_ann} announcement{'s' if d_ann != 1 else ''}")
+                if d_grades: parts.append(f"{d_grades} new grade{'s' if d_grades != 1 else ''}")
                 summary = ", ".join(parts) if parts else "no changes"
                 print(f"    → {course['code']}: {summary}", flush=True)
 

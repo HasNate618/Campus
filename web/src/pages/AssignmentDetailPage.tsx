@@ -109,6 +109,16 @@ export function AssignmentDetailPage() {
           {a.title}
         </h2>
         <span className={s.cls}>{s.label}</span>
+        {a.grade && (
+          <Link
+            className="chip green"
+            to={`/grades?course=${a.course_id}`}
+            title="Your score from the Brightspace gradebook"
+          >
+            {a.grade.earned} / {a.grade.out_of}
+            {a.grade.pct != null ? ` · ${a.grade.pct}%` : ''}
+          </Link>
+        )}
         {a.url && (
           <a
             className="btn btn-outline btn-sm"

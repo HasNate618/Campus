@@ -32,10 +32,11 @@ There is no hosted live demo. This starts Campus in demo mode with a made-up sam
 
 ## What it does
 
-I built Campus because my course material was scattered across six Brightspace pages, with files buried four clicks deep and due dates that lived in a dropbox and also in a line of the syllabus PDF. It syncs every course into SQLite and a local file store, skips any file whose sha256 hasn't changed, and gives a 20-tool agent structured access to that store instead of pasting files into the prompt, so each answer links to the file and PDF page it came from. The agent can also edit my notes and due dates, every one of those writes is logged with the before and after state, and the whole thing runs on any OpenAI-compatible endpoint, whether that's a model on my own hardware or a cheap hosted one.
+I built Campus because my course material was scattered across six Brightspace pages, with files buried four clicks deep and due dates that lived in a dropbox and also in a line of the syllabus PDF. It syncs every course into SQLite and a local file store, skips any file whose sha256 hasn't changed, and gives a 21-tool agent structured access to that store instead of pasting files into the prompt, so each answer links to the file and PDF page it came from. The agent can also edit my notes and due dates, every one of those writes is logged with the before and after state, and the whole thing runs on any OpenAI-compatible endpoint, whether that's a model on my own hardware or a cheap hosted one.
 
-- **Deterministic LMS sync:** D2L REST plus Playwright and MFA auth pulls the content tree, module landing pages, files, dropbox assignments, announcements and the syllabus. Change detection runs on sha256, so an unchanged file is never downloaded twice. Optional auto-sync runs once per day at a chosen time; one guarded, non-overlapping full sync covers missed days.
-- **Course-scoped agent:** 20 built-in tools over your own data, covering assignments, announcements and facts, paginated file reads, grep, corpus search, audited mutations, recall quizzes and file edits, with `terminal_run` available only when you turn it on. The web app tells the agent what you currently have open, down to the PDF page, so "explain this" resolves against the real view.
+- **Deterministic LMS sync:** D2L REST plus Playwright and MFA auth pulls the content tree, module landing pages, files, dropbox assignments, my grades, announcements and the syllabus. Change detection runs on sha256, so an unchanged file is never downloaded twice. Optional auto-sync runs once per day at a chosen time; one guarded, non-overlapping full sync covers missed days.
+- **Course-scoped agent:** 21 built-in tools over your own data, covering assignments, announcements, grades and facts, paginated file reads, grep, corpus search, audited mutations, recall quizzes and file edits, with `terminal_run` available only when you turn it on. The web app tells the agent what you currently have open, down to the PDF page, so "explain this" resolves against the real view.
+- **Grades from the gradebook, not from prose:** the sync pulls grade items, my scores and the released final grade from D2L, and the standing is computed only from the LMS's own top-level weighted rows, so it reproduces D2L's number exactly rather than approximately. Mid-semester the number is labelled an estimate and comes with how much of the course is actually graded ("40% of the gradebook weight is in"), because an unlabelled 86% in week 6 reads as a fact.
 - **Search that starts lexical:** the default ranker needs no extra model and boosts exact phrases so a verbatim hit lands first. Setting `embed_model` and `rerank_model` adds embeddings and reranking on top, and the lexical boost still promotes verbatim hits that embed badly.
 - **Demo mode:** `docker compose up` seeds one clearly fictional course and shows a banner saying so, so a stranger can browse, read and search with no Brightspace account and no model endpoint.
 - **Portable by construction:** every URL, path and credential is config-driven, and the repo ships with zero personal configuration. Point it at any Brightspace instance and any OpenAI-compatible endpoint, or at neither.
@@ -44,7 +45,7 @@ I built Campus because my course material was scattered across six Brightspace p
 
 A sync run uses Playwright (including MFA) and the D2L REST API to pull the content tree, files, dropbox assignments, announcements and the syllabus into SQLite and a local file store. Change detection runs on sha256, so an unchanged file is never downloaded twice. Optional auto-sync checks about once a minute, reads the current settings, and starts at most one guarded run per local day; missed days are covered by the next full sync.
 
-The store is the source of truth: 20 tables in `schema.sql`, the files on disk, and an ephemeral search index. Search starts lexical (a SQLite `instr()` pre-filter and snippet windowing). Embeddings and reranking are added only when `embed_model` and `rerank_model` are set, and the lexical boost still promotes verbatim hits that embed badly.
+The store is the source of truth: 22 tables in `schema.sql`, the files on disk, and an ephemeral search index. Search starts lexical (a SQLite `instr()` pre-filter and snippet windowing). Embeddings and reranking are added only when `embed_model` and `rerank_model` are set, and the lexical boost still promotes verbatim hits that embed badly.
 
 When you ask a question, the web app sends only the IDs and position of the file or assignment you have open. The server resolves the path, title, deadline, status and PDF page from SQLite, so the model never trusts client-provided source details. The agent does not receive a course dump. It uses tools to query the store (`harness_*` for dates and deadlines, `content_read_file`, `content_grep` and `search_corpus` for prose). Those tools register sources in `agent/citations.py`, which become `[cite:N]` chips you can open to the file and page. If the answer is not in the synced data, the system prompt tells the model to say so.
 
@@ -53,8 +54,8 @@ Writes (extending a due date, saving a fact, editing a file) go through tools th
 ```text
 Brightspace / D2L
   -> sync/ (D2L REST + Playwright/MFA, sha256 change detection)
-  -> SQLite (20 tables in schema.sql + ephemeral search index) + files on disk
-  -> agent/ (context builder, 20 built-ins + MCP, audited writes, citations)
+  -> SQLite (22 tables in schema.sql + ephemeral search index) + files on disk
+  -> agent/ (context builder, 21 built-ins + MCP, audited writes, citations)
   -> FastAPI + React PWA
   -> Browser
 ```
@@ -90,7 +91,7 @@ I have not published benchmark numbers yet. The committed example questions poin
 | Layer | Choice | Why this one |
 | --- | --- | --- |
 | Sync engine | Python, Playwright, httpx, PyMuPDF | Playwright handles MFA and keeps a token that survives restarts. PyMuPDF pulls text from most PDFs in milliseconds. Setting `pdf_extractor_url` routes every PDF through a remote parser and skips long scans that have no text layer instead of OCR'ing them locally. |
-| Agent harness | Python, SQLite WAL, 20 built-in tools (+ MCP) | The agent queries structured state through tools instead of receiving a context dump, so answers stay grounded and auditable. `terminal_run` is the one tool that is off unless enabled. |
+| Agent harness | Python, SQLite WAL, 21 built-in tools (+ MCP) | The agent queries structured state through tools instead of receiving a context dump, so answers stay grounded and auditable. `terminal_run` is the one tool that is off unless enabled. |
 | Search | Lexical by default, semantic when configured (`embed_model`/`rerank_model`), SQLite `instr()` boost and snippet windowing | No embeddings model is needed to get useful results. When both models are set it embeds and reranks, and still promotes verbatim hits that would otherwise embed poorly. Snippets are windowed around the match so the answer text isn't truncated. |
 | API | FastAPI, SSE, Pydantic | A small typed surface that the web app and the agent both call. |
 | Web | React 19, TypeScript, Vite, Tailwind | A PWA that installs like a native app, with a pageless PDF viewer and offline shell. |

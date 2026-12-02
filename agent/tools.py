@@ -186,6 +186,72 @@ def harness_list_assignments(db: DB, cfg: Config, args: dict) -> dict:
     return {"assignments": out}
 
 
+def harness_get_grades(db: DB, cfg: Config, args: dict) -> dict:
+    """Standing + per-item grades from the LMS gradebook.
+
+    Numbers come from `sync.grades.compute_standing` — the same function the
+    Grades page and the digest use, so an answer here cannot disagree with what
+    the student sees. `estimate` is true whenever the course has no released
+    final grade: the `pct` is then "as of now", and `coverage_note` says how
+    much of the course is actually in.
+    """
+    from sync.grades import read_course_grades
+
+    course_id = _require_course(db, args.get("course"))
+    if course_id is None:
+        rows = db.conn.execute(
+            "SELECT id, code, term FROM courses WHERE is_active=1 ORDER BY code").fetchall()
+        out = []
+        for r in rows:
+            st = read_course_grades(db.conn, r["id"])
+            if not st["rows"]:
+                continue
+            out.append({
+                "course_id": r["id"], "code": r["code"],
+                "pct": None if st["pct"] is None else round(st["pct"], 2),
+                "method": st["method"],
+                "estimated": not (st["final"] or {}).get("displayed_grade"),
+                "final_grade": (st["final"] or {}).get("displayed_grade"),
+                "coverage_note": st["coverage_note"],
+                "link": f"/grades?course={r['id']}",
+            })
+        return {"courses": out, "count": len(out)}
+
+    st = read_course_grades(db.conn, course_id)
+    course = db.conn.execute(
+        "SELECT code, term FROM courses WHERE id=?", (course_id,)).fetchone()
+    items = []
+    for row in st["rows"]:
+        if row["reason"] == "final grade":
+            continue
+        items.append({
+            "name": row["name"],
+            "category": row["category"],
+            "grade_type": row["grade_type"],
+            "weight": row["weight"],
+            "earned": row["points_numerator"],
+            "out_of": row["points_denominator"],
+            "pct": None if row["pct"] is None else round(row["pct"], 2),
+            "displayed": row["displayed_grade"],
+            "counts_toward_grade": row["counted"],
+            "note": row["reason"],
+        })
+    return {
+        "course_id": course_id,
+        "code": course["code"] if course else None,
+        "term": course["term"] if course else None,
+        "pct": None if st["pct"] is None else round(st["pct"], 2),
+        "method": st["method"],
+        "estimated": not (st["final"] or {}).get("displayed_grade"),
+        "final_grade": (st["final"] or {}).get("displayed_grade"),
+        "graded_weight": st["graded_weight"],
+        "total_weight": st["total_weight"],
+        "coverage_note": st["coverage_note"],
+        "items": items,
+        "link": f"/grades?course={course_id}",
+    }
+
+
 def harness_sync_delta(db: DB, cfg: Config, args: dict) -> dict:
     """What changed on the last N syncs: run stats + the latest digest log."""
     limit = min(max(_coerce_int(args.get("limit"), 5), 1), 20)
@@ -1211,6 +1277,12 @@ TOOLS = {
         status={"type": "string"},
         due_within_days={"type": "integer"},
         assignment_id={"type": "integer"},
+    ),
+    "harness_get_grades": _tool(
+        "harness_get_grades",
+        "Graded standing from the LMS gradebook. course OPTIONAL — omit it for every active course at once. Returns pct (null when nothing is graded), estimated (true when the course has no released final grade, so pct is 'as of now'), final_grade when the course released one, coverage_note (how much of the course's weight is actually graded — always quote it alongside the number), and items: name, category, weight, earned, out_of, pct, counts_toward_grade, note. Never compute a grade yourself: use this. If pct is null say it is not graded yet, and never infer a score from an assignment's status.",
+        harness_get_grades,
+        course={"type": "string", "description": "course code like 'SE 3309A' — omit for all courses"},
     ),
     "harness_sync_delta": _tool(
         "harness_sync_delta",

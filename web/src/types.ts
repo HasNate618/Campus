@@ -54,9 +54,67 @@ export interface Assignment {
   group_category?: string | null
   group_name?: string | null
   points?: number | null
+  /** Score from the LMS gradebook, joined via the dropbox folder's GradeItemId. */
+  grade?: AssignmentGrade | null
   attachments?: { FileId: number; FileName: string; Size: number; local?: string }[] | null
   availability?: { StartDate?: string; EndDate?: string } | null
   notes?: string | null
+}
+
+export interface AssignmentGrade {
+  earned: number | null
+  out_of: number | null
+  pct: number | null
+  displayed_grade?: string | null
+  comments?: string | null
+}
+
+/** One gradebook row. `counted` is false for nested items, bonuses and
+ *  ungraded work — they still display, they just do not move the number. */
+export interface GradeRow {
+  brightspace_grade_object_id: number
+  name: string
+  grade_type: string
+  category: string | null
+  weight: number | null
+  max_points: number | null
+  points_numerator: number | null
+  points_denominator: number | null
+  weighted_numerator: number | null
+  weighted_denominator: number | null
+  pct: number | null
+  displayed_grade: string | null
+  comments: string | null
+  last_modified: string | null
+  is_bonus: boolean
+  excluded_from_final: boolean
+  is_hidden: boolean
+  is_category: boolean
+  is_nested: boolean
+  counted: boolean
+  reason: string | null
+}
+
+export interface CourseGrades {
+  course_id: number
+  code: string
+  name: string
+  term: string
+  color?: string | null
+  pct: number | null
+  method: string | null
+  graded_weight: number
+  total_weight: number
+  coverage: number | null
+  coverage_note: string
+  final: { displayed_grade: string | null } | null
+  rows: GradeRow[]
+}
+
+export interface GradesOverview {
+  term: string | null
+  terms: string[]
+  courses: CourseGrades[]
 }
 
 export interface RubricLevel {

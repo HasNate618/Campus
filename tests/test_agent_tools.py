@@ -689,13 +689,13 @@ def test_prompt_rule_dropped_when_terminal_disabled(page_cfg, page_db):
     off = build_system_prompt(page_cfg, page_db)
     assert "terminal_run is ONLY" not in off
     # the rule that followed it is renumbered so the list stays contiguous
-    assert "\n10. Be decisive" in off
-    assert "\n11. Be decisive" not in off
+    assert "\n11. Be decisive" in off
+    assert "\n12. Be decisive" not in off
 
     page_cfg.terminal_enabled = True
     on = build_system_prompt(page_cfg, page_db)
-    assert "\n10. terminal_run is ONLY" in on
-    assert "\n11. Be decisive" in on
+    assert "\n11. terminal_run is ONLY" in on
+    assert "\n12. Be decisive" in on
 
 
 # ---------------------------------------------------------------------------

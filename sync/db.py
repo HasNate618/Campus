@@ -42,6 +42,47 @@ class DB:
                 topic_id INTEGER NOT NULL REFERENCES content_nodes(id) ON DELETE CASCADE,
                 PRIMARY KEY (file_id, topic_id)
             )""")
+        # Grades: schema.sql creates these for a fresh DB, but CREATE TABLE IF
+        # NOT EXISTS never runs against a DB that already has the older schema.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS grade_items (
+                id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_id                   INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+                brightspace_grade_object_id INTEGER NOT NULL,
+                parent_category_id          INTEGER,
+                name                        TEXT NOT NULL,
+                grade_type                  TEXT,
+                weight                      REAL,
+                max_points                  REAL,
+                is_bonus                    INTEGER NOT NULL DEFAULT 0,
+                exclude_from_final          INTEGER NOT NULL DEFAULT 0,
+                is_hidden                   INTEGER NOT NULL DEFAULT 0,
+                synced_at                   TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(course_id, brightspace_grade_object_id)
+            )""")
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS grade_values (
+                id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                grade_item_id        INTEGER NOT NULL REFERENCES grade_items(id) ON DELETE CASCADE,
+                points_numerator     REAL,
+                points_denominator   REAL,
+                weighted_numerator   REAL,
+                weighted_denominator REAL,
+                displayed_grade      TEXT,
+                comments             TEXT,
+                last_modified        TEXT,
+                synced_at            TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(grade_item_id)
+            )""")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_grade_items_course ON grade_items(course_id)")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_grade_values_item ON grade_values(grade_item_id)")
+        # dropbox folder -> grade item id, so a grade links to its assignment
+        acols = {r[1] for r in self.conn.execute("PRAGMA table_info(assignments)")}
+        if "brightspace_grade_item_id" not in acols:
+            self.conn.execute(
+                "ALTER TABLE assignments ADD COLUMN brightspace_grade_item_id INTEGER")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS chat_attachments (
                 id TEXT PRIMARY KEY,
@@ -257,7 +298,8 @@ class DB:
     def upsert_assignment(self, course_id: int, a: dict) -> tuple[int, bool]:
         """a keys: title, description, due_at, weight, brightspace_folder_id, url,
         rubrics_json, category, group_category, points, attachments_json,
-        availability_json. Returns (id, is_new). Never clobbers user notes."""
+        availability_json, brightspace_grade_item_id. Returns (id, is_new).
+        Never clobbers user notes."""
         existing = self.conn.execute(
             "SELECT id FROM assignments WHERE course_id=? AND brightspace_folder_id=?",
             (course_id, a["brightspace_folder_id"]),
@@ -290,11 +332,13 @@ class DB:
                    url=?, rubrics_json=?, category=?, group_category=?, points=?,
                    attachments_json=?, availability_json=?,
                    brightspace_folder_id=COALESCE(?, brightspace_folder_id),
+                   brightspace_grade_item_id=COALESCE(?, brightspace_grade_item_id),
                    updated_at=datetime('now') WHERE id=?""",
                 (a["title"], a.get("description"), a.get("due_at"), a.get("weight"),
                  a.get("url"), a.get("rubrics_json"), a.get("category"),
                  a.get("group_category"), a.get("points"), a.get("attachments_json"),
                  a.get("availability_json"), a.get("brightspace_folder_id"),
+                 a.get("brightspace_grade_item_id"),
                  existing["id"]),
             )
             self.conn.commit()
@@ -302,15 +346,102 @@ class DB:
         cur = self.conn.execute(
             """INSERT INTO assignments (course_id, title, description, due_at, weight,
                source, brightspace_folder_id, url, rubrics_json, category,
-               group_category, points, attachments_json, availability_json)
-               VALUES (?,?,?,?,?,'brightspace',?,?,?,?,?,?,?,?)""",
+               group_category, points, attachments_json, availability_json,
+               brightspace_grade_item_id)
+               VALUES (?,?,?,?,?,'brightspace',?,?,?,?,?,?,?,?,?)""",
             (course_id, a["title"], a.get("description"), a.get("due_at"),
              a.get("weight"), a["brightspace_folder_id"], a.get("url"),
              a.get("rubrics_json"), a.get("category"), a.get("group_category"),
-             a.get("points"), a.get("attachments_json"), a.get("availability_json")),
+             a.get("points"), a.get("attachments_json"), a.get("availability_json"),
+             a.get("brightspace_grade_item_id")),
         )
         self.conn.commit()
         return cur.lastrowid or 0, True
+
+    # ── grades (read-only projection of the LMS gradebook) ──────────────
+    def upsert_grade_item(self, course_id: int, item: dict) -> int:
+        """item keys: brightspace_grade_object_id, name, grade_type, weight,
+        max_points, parent_category_id, is_bonus, exclude_from_final,
+        is_hidden. Returns the grade_items.id.
+
+        A conflict updates the catalog but leaves synced_at alone — that field
+        means "last seen from the LMS", and blanket-touching it every run would
+        make every row look changed."""
+        self.conn.execute(
+            """INSERT INTO grade_items (course_id, brightspace_grade_object_id, name,
+                   grade_type, weight, max_points, parent_category_id, is_bonus,
+                   exclude_from_final, is_hidden)
+               VALUES (?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(course_id, brightspace_grade_object_id) DO UPDATE SET
+                   name=excluded.name, grade_type=excluded.grade_type,
+                   weight=excluded.weight, max_points=excluded.max_points,
+                   parent_category_id=excluded.parent_category_id,
+                   is_bonus=excluded.is_bonus,
+                   exclude_from_final=excluded.exclude_from_final,
+                   is_hidden=excluded.is_hidden,
+                   synced_at=datetime('now')""",
+            (course_id, item["brightspace_grade_object_id"], item.get("name") or "",
+             item.get("grade_type"), item.get("weight"), item.get("max_points"),
+             item.get("parent_category_id"), 1 if item.get("is_bonus") else 0,
+             1 if item.get("exclude_from_final") else 0,
+             1 if item.get("is_hidden") else 0))
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT id FROM grade_items WHERE course_id=? AND brightspace_grade_object_id=?",
+            (course_id, item["brightspace_grade_object_id"])).fetchone()
+        return row["id"] if row else 0
+
+    def upsert_grade_value(self, grade_item_id: int, value: dict) -> bool:
+        """value keys: points_numerator, points_denominator, weighted_numerator,
+        weighted_denominator, displayed_grade, comments, last_modified.
+        Returns True when the value is new or actually changed — that is the
+        signal the sync report turns into "Assignment 3 -> 29.5/30"."""
+        existing = self.conn.execute(
+            "SELECT id, points_numerator, points_denominator, weighted_numerator,"
+            " weighted_denominator, displayed_grade, last_modified"
+            " FROM grade_values WHERE grade_item_id=?", (grade_item_id,)).fetchone()
+        changed = False
+        if existing:
+            for key in ("points_numerator", "points_denominator", "weighted_numerator",
+                        "weighted_denominator", "displayed_grade", "last_modified"):
+                if existing[key] != value.get(key):
+                    changed = True
+                    break
+            self.conn.execute(
+                """UPDATE grade_values SET points_numerator=?, points_denominator=?,
+                   weighted_numerator=?, weighted_denominator=?, displayed_grade=?,
+                   comments=?, last_modified=?, synced_at=datetime('now')
+                   WHERE grade_item_id=?""",
+                (value.get("points_numerator"), value.get("points_denominator"),
+                 value.get("weighted_numerator"), value.get("weighted_denominator"),
+                 value.get("displayed_grade"), value.get("comments"),
+                 value.get("last_modified"), grade_item_id))
+        else:
+            changed = True
+            self.conn.execute(
+                """INSERT INTO grade_values (grade_item_id, points_numerator,
+                   points_denominator, weighted_numerator, weighted_denominator,
+                   displayed_grade, comments, last_modified)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (grade_item_id, value.get("points_numerator"), value.get("points_denominator"),
+                 value.get("weighted_numerator"), value.get("weighted_denominator"),
+                 value.get("displayed_grade"), value.get("comments"),
+                 value.get("last_modified")))
+        self.conn.commit()
+        return changed
+
+    def drop_missing_grade_items(self, course_id: int, seen_ids: set[int]) -> int:
+        """Remove grade items the LMS no longer returns (deleted or regraded
+        away). Values cascade. Returns how many were dropped."""
+        rows = self.conn.execute(
+            "SELECT id, brightspace_grade_object_id FROM grade_items WHERE course_id=?",
+            (course_id,)).fetchall()
+        gone = [r["id"] for r in rows if r["brightspace_grade_object_id"] not in seen_ids]
+        for gid in gone:
+            self.conn.execute("DELETE FROM grade_items WHERE id=?", (gid,))
+        if gone:
+            self.conn.commit()
+        return len(gone)
 
     # ── sync_runs ───────────────────────────────────────────────────────
     def start_sync(self, trigger: str = "manual") -> int:

@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS assignments (
     source      TEXT NOT NULL DEFAULT 'manual'
                 CHECK (source IN ('brightspace','manual','ai','seed')),
     brightspace_folder_id INTEGER,                       -- for submission sync
+    brightspace_grade_item_id INTEGER,                   -- folder's GradeItemId (links to grade_items)
     url         TEXT,
     rubrics_json TEXT,                                   -- D2L Assessment.Rubrics payload
     category    TEXT,                                    -- dropbox category name (Project/Labs)
@@ -312,6 +313,46 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     log_path            TEXT,
     error               TEXT
 );
+
+-- ── Grades (read-only projection of the LMS gradebook) ──────────────
+-- grade_items is the catalog (stable, includes ungraded items); grade_values
+-- is one row per item that has a score. Split so "exists but ungraded" is a
+-- missing value row rather than a column that is null for two reasons.
+-- parent_category_id and weight mirror D2L verbatim: an item inside a category
+-- reports its WITHIN-category share, and the category object carries the
+-- course-level contribution. Summing nested items double-counts.
+CREATE TABLE IF NOT EXISTS grade_items (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    course_id                   INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    brightspace_grade_object_id INTEGER NOT NULL,
+    parent_category_id          INTEGER,                -- D2L CategoryId; NULL/0 = top-level
+    name                        TEXT NOT NULL,
+    grade_type                  TEXT,                   -- numeric|category|text|other
+    weight                      REAL,                   -- within-category share, or course weight
+    max_points                  REAL,
+    is_bonus                    INTEGER NOT NULL DEFAULT 0,
+    exclude_from_final          INTEGER NOT NULL DEFAULT 0,
+    is_hidden                   INTEGER NOT NULL DEFAULT 0,
+    synced_at                   TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(course_id, brightspace_grade_object_id)
+);
+
+CREATE TABLE IF NOT EXISTS grade_values (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    grade_item_id        INTEGER NOT NULL REFERENCES grade_items(id) ON DELETE CASCADE,
+    points_numerator     REAL,
+    points_denominator   REAL,
+    weighted_numerator   REAL,
+    weighted_denominator REAL,
+    displayed_grade      TEXT,
+    comments             TEXT,
+    last_modified        TEXT,                          -- LMS timestamp, drives change detection
+    synced_at            TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(grade_item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_grade_items_course ON grade_items(course_id);
+CREATE INDEX IF NOT EXISTS idx_grade_values_item ON grade_values(grade_item_id);
 
 -- Every mutation by AI/user tooling — reversible + auditable
 CREATE TABLE IF NOT EXISTS audit_log (

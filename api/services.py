@@ -449,6 +449,60 @@ def list_assignments(course_id: int, upcoming_only: bool = False) -> list[dict]:
     return _dedupe_deadlines(rows, date_key="due_at")
 
 
+# ── grades (read-only projection of the LMS gradebook) ──────────────────
+
+def course_grades(course_id: int) -> dict | None:
+    """One course's standing + display rows. None when the course is unknown.
+
+    The arithmetic is `sync.grades.compute_standing` — this only supplies the
+    rows, so the API can never disagree with the agent or the digest.
+    """
+    from sync.grades import read_course_grades
+
+    course = get_course(course_id)
+    if not course:
+        return None
+    with get_conn() as conn:
+        standing = read_course_grades(conn, course_id)
+    return {"course_id": course["id"], "code": course["code"],
+            "name": course["name"], "term": course["term"],
+            "color": course.get("color"), **standing}
+
+
+def grades_overview(term: str | None = None) -> dict:
+    """Every active course's standing, for the global Grades page.
+
+    One response for the whole page: the point of that page is the comparison,
+    so it must not be six sequential requests. No cross-course average —
+    averaging percentages across courses with different weight structures is
+    meaningless, and it is the number a student would most want to believe.
+    """
+    from sync.grades import read_course_grades
+
+    q = "SELECT id, code, name, term, color FROM courses WHERE is_active=1"
+    args: tuple = ()
+    if term:
+        q += " AND term=?"
+        args = (term,)
+    q += " ORDER BY term DESC, code"
+    courses = _rows(q, args)
+    out = []
+    with get_conn() as conn:
+        for course in courses:
+            standing = read_course_grades(conn, course["id"])
+            # A course with no gradebook at all is noise on this page; the
+            # course's other pages still work.
+            if not standing["rows"]:
+                continue
+            out.append({"course_id": course["id"], "code": course["code"],
+                        "name": course["name"], "term": course["term"],
+                        "color": course.get("color"), **standing})
+    terms = sorted({c["term"] for c in _rows(
+        "SELECT DISTINCT term FROM courses WHERE is_active=1")})
+    return {"term": term or (out[0]["term"] if out else None),
+            "terms": terms, "courses": out}
+
+
 # ── workspace (course file tree + audited text editor) ─────────────────
 WRITABLE_WORKSPACE_DIRS = ("notes", "work", "uploads")
 # One message for every writable-dir rejection: it is shown to the user and
@@ -711,7 +765,38 @@ def workspace_audit(action: str, course_id: int, rel: str, detail: dict) -> None
 
 def get_assignment(course_id: int, assignment_id: int) -> dict | None:
     r = _row("SELECT * FROM assignments WHERE course_id=? AND id=?", (course_id, assignment_id))
-    return _parse_assignment(r) if r else None
+    if not r:
+        return None
+    out = _parse_assignment(r)
+    out["grade"] = _assignment_grade(r)
+    return out
+
+
+def _assignment_grade(assignment: dict) -> dict | None:
+    """Score for one assignment, via the folder's own GradeItemId.
+
+    Joined, never title-matched: the LMS folder names its grade item, and one
+    course has three assignments whose titles only differ by punctuation. A
+    NULL linkage means the assignment simply has no grade — not that we should
+    guess which row it is.
+    """
+    gid = assignment.get("brightspace_grade_item_id")
+    if not gid:
+        return None
+    r = _row(
+        "SELECT v.points_numerator, v.points_denominator, v.weighted_numerator,"
+        " v.weighted_denominator, v.displayed_grade, v.comments"
+        " FROM grade_items i LEFT JOIN grade_values v ON v.grade_item_id = i.id"
+        " WHERE i.course_id=? AND i.brightspace_grade_object_id=?",
+        (assignment["course_id"], gid))
+    if not r or r["points_numerator"] is None:
+        return None
+    num, den = r["points_numerator"], r["points_denominator"]
+    pct = (100.0 * num / den) if den else None
+    return {"earned": num, "out_of": den,
+            "pct": round(pct, 2) if pct is not None else None,
+            "displayed_grade": r["displayed_grade"],
+            "comments": r["comments"]}
 
 
 def list_announcements(course_id: int | None = None, limit: int = 20) -> list[dict]:

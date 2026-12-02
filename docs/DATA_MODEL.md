@@ -26,8 +26,23 @@ ICS feed. Not from LMS content. Used to materialize class `events`.
 ### `assignments`
 
 Due work. Prefer LMS dropbox folders as source; AI/user may extend `due_at`
-and edit `notes` (status `extended`). `brightspace_folder_id` for dedupe.
-**No grade calculator** — `weight` is informational only if present.
+and edit `notes` (status `extended`). `brightspace_folder_id` for dedupe,
+`brightspace_grade_item_id` for the score (the dropbox folder names its grade
+object, so the link is exact — never title-matched). `weight` here is the
+miner's prose guess and is display-only; **grade arithmetic uses
+`grade_items`**, never this column.
+
+### `grade_items` / `grade_values`
+
+Read-only projection of the LMS gradebook. `grade_items` is the catalog
+(ungraded items included, `grade_type` numeric/category/text/finalgrade);
+`grade_values` is one row per scored item with `points_*` and `weighted_*`.
+`parent_category_id` and `weight` mirror D2L verbatim: an item inside a
+category reports its within-category share and the category row carries the
+course-level contribution, so **only top-level rows are summed** (summing
+nested ones double-counts). The final grade is stored as a `finalgrade` row
+rather than a third table. All arithmetic lives in `sync/grades.py:
+compute_standing` — API, agent and digest call it, nothing else divides.
 
 ### `exams`
 

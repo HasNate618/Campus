@@ -13,7 +13,7 @@ from api.auth import require_auth
 from api.auth import router as auth_router
 from api.config import cfg
 from api.db import db_available, ensure_wal
-from api.routers import chat, courses, data, digest, search, settings, sync
+from api.routers import chat, courses, data, digest, grades, search, settings, sync
 from api.scheduler import AutoSyncScheduler
 from api.version import VERSION
 
@@ -53,6 +53,7 @@ app.add_middleware(
 # /api/config and all static SPA assets stay public.
 app.include_router(auth_router)
 app.include_router(courses.router, dependencies=[Depends(require_auth)])
+app.include_router(grades.router, dependencies=[Depends(require_auth)])
 app.include_router(data.router, dependencies=[Depends(require_auth)])
 app.include_router(sync.router, dependencies=[Depends(require_auth)])
 app.include_router(digest.router, dependencies=[Depends(require_auth)])

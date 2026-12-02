@@ -222,6 +222,23 @@ COURSE SCOPE: {c['code']} — {c['name']} ({c['term']})
 Instructor: {c['instructor'] or 'unknown'}
 Open assignments: {open_asgn} · announcements (14d): {ann}
 """
+            # Standing is a live fact like the clock. One line, with the
+            # coverage note attached, so "what am I at" does not need a tool
+            # call and cannot be answered from an assignment's status.
+            try:
+                from sync.grades import read_course_grades
+                st = read_course_grades(db.conn, course_id)
+                if st["rows"]:
+                    final_grade = (st["final"] or {}).get("displayed_grade")
+                    if final_grade:
+                        scope += f"Grade: {final_grade} (released final) · {st['coverage_note']}\n"
+                    elif st["pct"] is not None:
+                        scope += (f"Grade: {st['pct']:.1f}% as of now (estimate, not a final "
+                                  f"grade) · {st['coverage_note']}\n")
+                    else:
+                        scope += f"Grade: nothing graded yet · {st['coverage_note']}\n"
+            except Exception:
+                pass  # a grade line is a convenience, never a reason to fail a turn
             card_path = Path(cfg.data_root) / c["term"] / c["code"].replace(" ", "") / "memory-card.md"
             if card_path.exists():
                 # NO 3000-char clip here. It silently discarded 55-77% of the card
@@ -247,15 +264,15 @@ Open assignments: {open_asgn} · announcements (14d): {ann}
     # tool the model cannot call invites a wasted call and an error result.
     # Rule numbers after it shift down, so the list stays contiguous.
     if getattr(cfg, "terminal_enabled", False):
-        terminal_rule = """10. terminal_run is ONLY for file/workspace operations the user explicitly
+        terminal_rule = """11. terminal_run is ONLY for file/workspace operations the user explicitly
    asked for (create/edit/move files, run scripts). NEVER use it to read or
    search course content — use content_read_file / content_grep. After
    course_map you know the file layout; do not call content_list_files again.
 """
-        decisive_no = 11
+        decisive_no = 12
     else:
         terminal_rule = ""
-        decisive_no = 10
+        decisive_no = 11
     # ORDER MATTERS for prefix caching (DeepSeek/OpenAI-style): stable content
     # (identity, rules, scope, memory card) leads; the only tokens that change
     # per turn (clock, upcoming events) go last. The cache breaks at the first
@@ -312,6 +329,11 @@ RULES:
 9. Start with course_map to see the whole course structure (modules, topics,
    files, extraction status) before reading or grepping — it tells you where
    the real content is and avoids blind reads.
+10. For any grade, standing, or "what am I getting" question call
+   harness_get_grades. Never compute a grade yourself, and never infer one from
+   an assignment's status. If it says estimated, the number is "as of now" —
+   say so, and always repeat its coverage_note with the number: a mid-semester
+   percentage without the coverage reads as a fact.
 {terminal_rule}{decisive_no}. Be decisive on open-ended questions ("explain a concept", "summarize"):
    course_map + at most 2-3 targeted reads, then answer. Do NOT exhaustively
    survey the corpus — 5+ tool calls per question is too many.

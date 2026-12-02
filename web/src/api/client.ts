@@ -7,6 +7,8 @@ import type {
 	Event,
 	FileContent,
 	FileRecord,
+	CourseGrades,
+	GradesOverview,
 	SyncRun,
 	ViewContext,
 	WorkspaceTree,
@@ -87,6 +89,13 @@ export const api = {
 		get<Assignment[]>(`/courses/${id}/assignments?upcoming=${upcoming}`),
 	assignment: (courseId: number, id: number) =>
 		get<Assignment>(`/courses/${courseId}/assignments/${id}`),
+	// Global page: every active course in one response (the page's whole point
+	// is the comparison, so it must not be N sequential requests).
+	grades: (term?: string | null) =>
+		get<GradesOverview>(
+			`/grades${term ? `?term=${encodeURIComponent(term)}` : ""}`,
+		),
+	courseGrades: (id: number) => get<CourseGrades>(`/grades/${id}`),
 	workspaceTree: (courseId: number) =>
 		get<WorkspaceTree>(`/courses/${courseId}/workspace/tree`),
 	workspaceRead: (courseId: number, path: string) =>

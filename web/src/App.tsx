@@ -7,6 +7,7 @@ import { ChatTabPage } from './pages/ChatTabPage'
 import { TodayPage } from './pages/TodayPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { SchedulePage } from './pages/SchedulePage'
+import { GradesPage } from './pages/GradesPage'
 import { SyncPage } from './pages/SyncPage'
 import { MorePage } from './pages/MorePage'
 import { SettingsPage } from './settings/SettingsPage'
@@ -66,6 +67,7 @@ export default function App() {
           <Route path="chat" element={<ChatTabPage />} />
           <Route path="calendar" element={<CalendarPage />} />
           <Route path="schedule" element={<SchedulePage />} />
+          <Route path="grades" element={<GradesPage />} />
           <Route path="sync" element={<SyncPage />} />
           <Route path="more" element={<MorePage />} />
           <Route path="digest" element={<Navigate to="/today" replace />} />
