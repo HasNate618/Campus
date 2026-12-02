@@ -469,38 +469,31 @@ def course_grades(course_id: int) -> dict | None:
             "color": course.get("color"), **standing}
 
 
-def grades_overview(term: str | None = None) -> dict:
+def grades_overview() -> dict:
     """Every active course's standing, for the global Grades page.
 
     One response for the whole page: the point of that page is the comparison,
     so it must not be six sequential requests. No cross-course average —
     averaging percentages across courses with different weight structures is
     meaningless, and it is the number a student would most want to believe.
+
+    The list is exactly the sidebar's course list, in the sidebar's order
+    (`term DESC, code`), including courses with no gradebook at all — a selector
+    that hides courses the sidebar shows is its own small lie.
     """
     from sync.grades import read_course_grades
 
-    q = "SELECT id, code, name, term, color FROM courses WHERE is_active=1"
-    args: tuple = ()
-    if term:
-        q += " AND term=?"
-        args = (term,)
-    q += " ORDER BY term DESC, code"
-    courses = _rows(q, args)
+    courses = _rows(
+        "SELECT id, code, name, term, color FROM courses WHERE is_active=1"
+        " ORDER BY term DESC, code")
     out = []
     with get_conn() as conn:
         for course in courses:
             standing = read_course_grades(conn, course["id"])
-            # A course with no gradebook at all is noise on this page; the
-            # course's other pages still work.
-            if not standing["rows"]:
-                continue
             out.append({"course_id": course["id"], "code": course["code"],
                         "name": course["name"], "term": course["term"],
                         "color": course.get("color"), **standing})
-    terms = sorted({c["term"] for c in _rows(
-        "SELECT DISTINCT term FROM courses WHERE is_active=1")})
-    return {"term": term or (out[0]["term"] if out else None),
-            "terms": terms, "courses": out}
+    return {"courses": out}
 
 
 # ── workspace (course file tree + audited text editor) ─────────────────

@@ -90,10 +90,23 @@ def test_overview_returns_standing_without_a_cross_course_average(graded):
     assert "average" not in body and "overall" not in body
 
 
-def test_overview_skips_a_course_with_no_gradebook(db):
-    r = _client().get("/api/grades")
-    assert r.status_code == 200
-    assert all(c["rows"] for c in r.json()["courses"])
+def test_overview_lists_every_active_course_like_the_sidebar(db):
+    """The rail mirrors the sidebar's course list.
+
+    It used to drop courses with no gradebook, so a course you could open from
+    the sidebar was simply missing here — a selector that disagrees with the
+    navigation is its own small lie.
+    """
+    db.execute("INSERT INTO courses (code, name, term) VALUES ('NGB 101','No gradebook','2026F')")
+    db.commit()
+    body = _client().get("/api/grades").json()
+    codes = [c["code"] for c in body["courses"]]
+    assert "NGB 101" in codes
+    empty = next(c for c in body["courses"] if c["code"] == "NGB 101")
+    assert empty["rows"] == [] and empty["pct"] is None
+    # same order as /api/courses: term DESC, code
+    listed = [c["code"] for c in _client().get("/api/courses").json()]
+    assert codes == [c for c in listed if c in codes]
 
 
 def test_overview_marks_ungraded_course_without_inventing_a_number(db):

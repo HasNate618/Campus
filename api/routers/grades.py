@@ -6,7 +6,7 @@ via `api.services`, so there is exactly one implementation of the math.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 
 from api import services
 
@@ -14,14 +14,9 @@ router = APIRouter(prefix="/api/grades", tags=["grades"])
 
 
 @router.get("")
-def grades_overview(term: str | None = Query(None)):
-    """Every active course's standing, for the sidebar Grades page.
-
-    `term` narrows to one term (e.g. 2026F). Omitted, all terms are returned —
-    the page picks the active one from `terms` so a fresh call without
-    parameters still shows something.
-    """
-    return services.grades_overview(term=term)
+def grades_overview():
+    """Every active course's standing — the sidebar's course list, with numbers."""
+    return services.grades_overview()
 
 
 @router.get("/{course_id}")

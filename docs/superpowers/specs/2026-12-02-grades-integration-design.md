@@ -161,7 +161,7 @@ Change detection: `grade_values.last_modified` compared to the stored value. A n
 
 One pure function, `sync/grades.py:compute_standing(items, values) -> Standing`, returns `{pct, graded_weight, total_weight, coverage_note, top_level: [...]}` and is the *only* place the math lives. API, agent tool and digest all call it.
 
-- `GET /api/grades?term=2026F` → every active course: standing, coverage, final grade or null, item rows. One call for the whole page, since the page shows every course at once.
+- `GET /api/grades` → every active course: standing, coverage, final grade or null, item rows. One call for the whole page, since the page shows every course at once.
 - `GET /api/courses/{id}/grades` → the same shape for one course, used by the agent tool and the assignment chip
 - `harness_get_grades(course)` agent tool → same standing + per-item rows, so "what's my grade in SE 3309A" and "what am I missing that's worth the most" work. Its reply carries the deep link (`/grades?course=200145`) so chat can jump straight to the expanded row.
 - system-prompt line, built from live state like every other fact: `SE 3309A 92.4% (45/55 of gradebook weight in)`; absent courses get no line rather than a zero
@@ -171,25 +171,26 @@ One pure function, `sync/grades.py:compute_standing(items, values) -> Standing`,
 **A global page, not a course tab.** Route `/grades` renders directly under `AppShell`, a sibling of `/schedule`, and is added to `NAV` in `Sidebar.tsx:30` between Schedule and the course list. `CourseLayout` is unchanged — the strip stays content/assignments/workspace.
 
 ```
-┌─ sidebar ────────┬─ Grades ─────────────────────────────────┐
-│ ⌂ Home           │  My Grades        [Fall 2026] [Winter]   │
-│ ▤ Schedule       │  ──────────────────────────────────────  │
-│ ▦ Grades      ◄  │  ▸ ECE 4436A   91.5%    60% of grade in  │
-│                  │  ▾ SE 3309A    92.4%    45/55 of weight  │
-│ COURSES          │      Assignment 1    19/20     95.0%     │
-│ · ECE 4436A      │      Assignment 2    37/40     92.5%     │
-│ · SE 3309A       │      Midterm         39/44     88.6%     │
-└──────────────────┴──────────────────────────────────────────┘
+┌─ sidebar ────────┬─ My Grades ────────────────────────────────────────────┐
+│ ⌂ Home           │ ┌── courses ───┬─ SE 3309A ────────────────────────┐ │
+│ ▤ Schedule       │ │ ECE 2277A  — │ Database Management Systems       │ │
+│ ▦ Grades      ◄  │ │ SE 3350B   — │                                   │ │
+│                  │ │ ECE 4436A 91.5% │ 93.1%  estimate · 45% of the    │ │
+│ COURSES          │ │ SE 3309A  93.1% │        gradebook weight is in   │ │
+│ · ECE 4436A      │ │ SE 3310A  85.1% │ ITEM        WEIGHT  SCORE   %   │ │
+│ · SE 3309A       │ │ SE 3316A  93.5% │ Assignment 1   10%  95/100  95.0│ │
+└──────────────────┴─────────────────┴─────────────────────────────────┘
 ```
 
-- One collapsible row per course: code, standing, coverage sentence. Everything collapsed by default, because the summary *is* the answer and the components are the explanation.
-- Expanded: item, category, weight, earned/max, percent; ungraded and excluded rows dimmed and labelled. `<details>`/`<summary>` so keyboard, screen readers and find-in-page work without extra wiring.
-- `"estimate"` chip on the course row when no final grade exists, next to the coverage sentence.
-- **Deep link:** `?course=<id>` opens with that course expanded and scrolled into view. Used by the agent tool's reply and by the assignment chip.
-- **Term filter:** same Fall/Winter toggle as `SchedulePage`, because grades now accumulate across semesters. Defaults to the active term.
-- **Ordering:** sidebar/term order, never sorted by grade. A page that reorders itself when a midterm lands moves the row you were looking for.
+- Two panes in one card: the course rail on the left, the selected course's gradebook on the right, joined by a divider that runs the full height. One surface, because two floating cards read as two unrelated pages.
+- **The rail is the sidebar's course list**, same rows and same order (`term DESC, code`), including courses with no gradebook — a selector that hides courses the navigation shows is its own small lie. Rendered with the sidebar's own treatment: 3px course-colour edge, faint gradient, 14px normal-weight code. No coloured dots, no term filter.
+- Right pane: code, name, one large standing, one quiet line under it (`final grade · 54.9 / 60`, or `estimate · 45% of the gradebook weight is in`), then the table. Numbers left-align with the heading rather than being flung to the right margin.
+- Table columns: item, weight, score, %. Categories carry the course weight and their children are indented under them with their within-category share; ungraded, dropped, bonus and category-total rows are dimmed, since they explain the total without moving it. A released final grade is not a table row — it is the heading, so its points live in the line under the number instead of being restated.
+- No subtitle, no disclaimer: the qualifier line under the number says whether it is an estimate, and the numbers say what they are.
+- **Keyboard:** `/grades` maps to the `course` key zone (`web/src/lib/keynav.tsx:zoneForPath`), so `j`/`k` walk the course rail and move the selection with it, `g`/`G` jump to the ends, and `h` hands the keys back to the sidebar. Without that mapping the keys silently drove the sidebar list sitting beside the page.
+- **Deep link:** `?course=<id>` selects that course (the rail highlights it and scrolls it into view on narrow screens). Used by the agent tool's reply and by the assignment chip.
 - **No cross-course aggregate.** No "overall 91.2%" — averaging percentages across courses with different weight structures is meaningless, and it is the number a student would most want to believe.
-- Assignment detail keeps a chip: `18/20 · 90%` beside the existing max-points chip, via `brightspace_grade_item_id`, linking through to `/grades?course=<id>`.
+- Assignment detail keeps a chip: `37 / 40 · 92.5%`, linked through `brightspace_grade_item_id` to `/grades?course=<id>`.
 
 Navigating to `/grades` does not evict a live course tab: `TAB_CAP = 3` (`web/src/lib/courseTabs.ts`) only counts course routes, so hidden tabs stay mounted and switching back is instant.
 

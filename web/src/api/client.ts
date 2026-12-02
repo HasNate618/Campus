@@ -91,10 +91,7 @@ export const api = {
 		get<Assignment>(`/courses/${courseId}/assignments/${id}`),
 	// Global page: every active course in one response (the page's whole point
 	// is the comparison, so it must not be N sequential requests).
-	grades: (term?: string | null) =>
-		get<GradesOverview>(
-			`/grades${term ? `?term=${encodeURIComponent(term)}` : ""}`,
-		),
+	grades: () => get<GradesOverview>("/grades"),
 	courseGrades: (id: number) => get<CourseGrades>(`/grades/${id}`),
 	workspaceTree: (courseId: number) =>
 		get<WorkspaceTree>(`/courses/${courseId}/workspace/tree`),

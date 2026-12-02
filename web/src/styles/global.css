@@ -59,8 +59,9 @@
     --radius: 0.625rem;
 
     /* glass system */
-    --glass-bg: rgba(255, 255, 255, 0.05);
-    --glass-bg-strong: rgba(255, 255, 255, 0.08);
+    /* alpha written as the hex pair the rest of the palette uses: 04 and 06 */
+    --glass-bg: #ffffff04;
+    --glass-bg-strong: #ffffff06;
     --glass-border: rgba(255, 255, 255, 0.08);
     --glass-border-strong: rgba(255, 255, 255, 0.14);
     --glass-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
@@ -3986,185 +3987,288 @@
 
 }
 
-  /* ---------- grades (global page; deliberately not a course tab) ---------- */
+  /* ---------- grades (global page; deliberately not a course tab) ----------
+     One pane: a course list, and the selected course's gradebook. Three things
+     per course and no more — a header, one number with one quiet caveat, and
+     the table. Type runs at or above the 14px app baseline; an earlier pass set
+     the table at 12.5px and the whole module read as a postage stamp. */
+  /* width:100% matters: the page slot is a flex container, so a max-width plus
+     auto margins let this block shrink to its content (710px on a 1280 screen)
+     instead of filling the space and then capping itself. */
   .page-grades {
-    max-width: 980px;
+    width: 100%;
+    max-width: 1200px;
+    margin-inline: auto;
   }
 
-  .grade-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  .grades-head {
+    align-items: flex-start;
+    margin-bottom: 18px;
   }
 
-  .grade-course {
+  .grades-head .term-toggle {
+    margin-bottom: 0;
+  }
+
+  .grades-split {
+    display: grid;
+    grid-template-columns: 252px minmax(0, 1fr);
+    align-items: stretch;
+    min-height: 380px;
+    margin-top: 4px;
     background: var(--glass-bg);
     border: 1px solid var(--glass-border);
     border-radius: var(--radius-card);
     box-shadow: var(--glass-edge);
+    overflow: clip;
   }
 
-  .grade-summary {
+  /* ── left rail ── */
+  .grades-rail {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 14px;
-    cursor: pointer;
-    list-style: none;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 3px;
+    padding: 9px 8px;
+    min-width: 0;
+    border-right: 1px solid var(--glass-border);
   }
 
-  /* the default triangle is inconsistent across browsers; a chevron is not */
-  .grade-summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .grade-summary::before {
-    content: "›";
-    color: var(--text-2);
-    font-size: 15px;
-    line-height: 1;
-    transform: rotate(0deg);
-    transition: transform 120ms ease;
-  }
-
-  .grade-course[open] > .grade-summary::before {
-    transform: rotate(90deg);
-  }
-
-  .grade-summary:hover {
-    background: var(--glass-bg-strong);
-    border-radius: var(--radius-card);
-  }
-
-  .grade-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    flex: none;
-  }
-
-  .grade-code {
-    font-weight: 700;
-    font-size: 13.5px;
-    letter-spacing: 0.01em;
-  }
-
-  /* tabular figures: the column must not shimmer when a grade changes */
-  .grade-standing {
-    font-variant-numeric: tabular-nums;
-    font-weight: 700;
-    font-size: 15px;
-    min-width: 64px;
-  }
-
-  .grade-note {
-    color: var(--text-2);
-    font-size: 12px;
-    margin-left: auto;
-    text-align: right;
-  }
-
-  .grade-estimate {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-
-  .grade-items {
-    border-top: 1px solid var(--glass-border);
-    padding: 4px 14px 10px;
-  }
-
-  .grade-item {
-    display: flex;
+  /* same shape as the sidebar's course row: 3px edge in the course colour, a
+     faint gradient, and the code — the number is the only addition */
+  .grades-rail-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
-    padding: 7px 0;
-    border-top: 1px solid var(--glass-border);
+    width: 100%;
+    font: inherit;
+    text-align: left;
+    color: var(--text-2);
+    border: 0;
+    border-radius: var(--radius-ctl);
+    padding: 9px 10px;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
   }
 
-  .grade-item:first-child {
-    border-top: none;
+  .grades-rail-row:hover {
+    color: var(--text-1);
   }
 
-  /* an ungraded, bonus, nested or excluded row still shows — dimmed, because
-     it explains the total without moving it */
-  .grade-item.muted {
-    opacity: 0.55;
+  .grades-rail-row:focus-visible {
+    outline: 2px solid var(--violet-border);
+    outline-offset: -2px;
   }
 
-  /* a category's children are indented under it: the category row carries the
-     course-level weight, the child carries its share of the category */
-  .grade-item.nested {
-    padding-left: 16px;
-    border-left: 1px solid var(--glass-border);
-    margin-left: 3px;
-  }
-
-  .grade-item.is-category .grade-item-name {
-    font-weight: 700;
-  }
-
-  .grade-item.is-category {
-    margin-top: 4px;
-  }
-
-  .grade-item-main {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .grade-item-name {
-    font-size: 13px;
-    font-weight: 600;
+  /* the sidebar's own course-row type: 14px, normal weight, so the two lists
+     read as the same list shown twice */
+  .grades-rail-code {
+    font-size: 14px;
+    font-weight: 400;
+    letter-spacing: normal;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .grade-item-sub {
-    display: flex;
-    gap: 8px;
-    color: var(--text-2);
-    font-size: 11.5px;
-    flex-wrap: wrap;
-  }
-
-  .grade-item-score {
-    display: flex;
-    gap: 12px;
+  /* tabular figures: the column must not shimmer when a grade changes */
+  .grades-rail-standing {
     font-variant-numeric: tabular-nums;
-    font-size: 12.5px;
-    flex: none;
+    font-size: 14px;
+    font-weight: 500;
+    text-align: right;
   }
 
+  .grades-rail-row.selected .grades-rail-code,
+  .grades-rail-row.selected .grades-rail-standing {
+    color: #fff;
+  }
+
+  /* ── right pane ── */
+  .grades-detail {
+    min-width: 0;
+    padding: 24px 26px 18px;
+  }
+
+  .grades-detail-head {
+    padding-bottom: 20px;
+  }
+
+  .grades-detail-head h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  .grades-detail-name {
+    margin: 4px 0 0;
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  /* the number is the page's reason to exist, and it sits on the same left
+     edge as everything else instead of being flung to the right margin */
+  .grades-standing {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 22px;
+  }
+
+  /* no tabular-nums here: there is no column to align, and it opened a gap
+     between the digits and the % at 46px */
+  .grades-standing-value {
+    font-size: 46px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+
+  /* an em dash at 46px reads as a stray horizontal rule, not as "no number" */
+  .grades-standing-value.empty {
+    font-size: 22px;
+    font-weight: 400;
+    color: var(--text-3);
+  }
+
+  .grades-standing-note {
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  /* ── the gradebook table ── */
+  .grades-table {
+    border-top: 1px solid var(--glass-border);
+    padding-top: 4px;
+  }
+
+  .grades-table-head,
+  .grade-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px 116px 70px;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .grades-table-head {
+    padding: 9px 10px 6px;
+    color: var(--text-3);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .grades-table-head > span:not(:first-child) {
+    text-align: right;
+  }
+
+  .grade-item {
+    padding: 9px 10px;
+    border-radius: 6px;
+  }
+
+  .grade-item:hover {
+    background: var(--glass-bg-strong);
+  }
+
+  /* an ungraded, bonus, nested or excluded row still shows — dimmed, because
+     it explains the total without moving it */
+  .grade-item.muted {
+    opacity: 0.45;
+  }
+
+  /* a category's children are indented under it: the category row carries the
+     course-level weight, the child carries its share of the category */
+  .grade-item.nested {
+    padding-left: 26px;
+    background: linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.05) 1px,
+      transparent 1px
+    ) 15px 0 / 1px 100% no-repeat;
+  }
+
+  .grade-item.is-category .grade-item-name {
+    font-weight: 600;
+  }
+
+  .grade-item-name {
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .grade-item-reason {
+    margin-left: 8px;
+    color: var(--text-3);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .grade-item-weight,
+  .grade-item-points,
+  .grade-item-pct {
+    font-variant-numeric: tabular-nums;
+    font-size: 13.5px;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .grade-item-weight,
   .grade-item-points {
     color: var(--text-2);
   }
 
   .grade-item-pct {
     font-weight: 600;
-    min-width: 52px;
-    text-align: right;
   }
 
-  .grade-foot {
-    color: var(--text-2);
-    font-size: 12px;
-    margin-top: 14px;
-    line-height: 1.5;
-  }
-
-  @media (max-width: 640px) {
-    .grade-note {
-      margin-left: 0;
-      text-align: left;
-      flex-basis: 100%;
-      order: 3;
+  /* narrow: the rail becomes a tab strip above the pane */
+  @media (max-width: 900px) {
+    .grades-split {
+      grid-template-columns: minmax(0, 1fr);
+      min-height: 0;
     }
 
-    .grade-item-points {
+    .grades-rail {
+      flex-direction: row;
+      overflow-x: auto;
+      padding: 8px;
+      border-right: 0;
+      border-bottom: 1px solid var(--glass-border);
+    }
+
+    .grades-rail-row {
+      grid-template-columns: auto auto;
+      width: auto;
+      flex: none;
+      gap: 10px;
+      padding: 9px 12px;
+    }
+
+    .grades-detail {
+      padding: 18px 16px 14px;
+    }
+
+    .grades-standing-value {
+      font-size: 36px;
+    }
+
+    /* drop the Score column before the name becomes unreadable */
+    .grades-table-head,
+    .grade-item {
+      grid-template-columns: minmax(0, 1fr) 56px 64px;
+    }
+
+    .grades-table-head > span:nth-child(3),
+    .grade-item-points,
+    .grade-item-reason {
       display: none;
     }
   }

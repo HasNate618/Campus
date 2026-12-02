@@ -107,13 +107,17 @@ export interface CourseGrades {
   total_weight: number
   coverage: number | null
   coverage_note: string
-  final: { displayed_grade: string | null } | null
+  final: {
+    displayed_grade: string | null
+    points_numerator: number | null
+    points_denominator: number | null
+    weighted_numerator: number | null
+    weighted_denominator: number | null
+  } | null
   rows: GradeRow[]
 }
 
 export interface GradesOverview {
-  term: string | null
-  terms: string[]
   courses: CourseGrades[]
 }
 

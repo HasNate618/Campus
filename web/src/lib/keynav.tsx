@@ -37,6 +37,9 @@ const ZONES = ['sidebar', 'course', 'chat', 'settings'] as const
  */
 export function zoneForPath(pathname: string): KeyZone {
   if (pathname.startsWith('/courses')) return 'course'
+  // Grades is a main-pane page with its own list: j/k must drive the course
+  // rail there, not the sidebar's course list sitting next to it.
+  if (pathname.startsWith('/grades')) return 'course'
   if (pathname.startsWith('/chat')) return 'chat'
   return 'sidebar'
 }
@@ -183,6 +186,14 @@ const HELP: { title: string; rows: [string, string][] }[] = [
       ['m', 'PDF: extracted text ⇄ original'],
       ['Esc (PDF)', 'Return to sidebar control'],
       ['g / G', 'First / last'],
+    ],
+  },
+  {
+    title: 'Grades',
+    rows: [
+      ['j / k', 'Previous / next course'],
+      ['g / G', 'First / last course'],
+      ['h', 'Back to the sidebar'],
     ],
   },
   {
