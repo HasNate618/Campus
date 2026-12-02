@@ -1,7 +1,7 @@
 # Grades integration — design
 
 **Date:** 2026-12-02
-**Status:** draft design, awaiting review
+**Status:** implemented 2026-12-02 (ee9a192 → 02d4b47). Verified against the live gradebook; see Evidence.
 **Scope:** new `sync/grades.py` + `sync_grades()` sync step, two new tables, one new column, one API route, one agent tool, one **global** web page (not a course tab). No code changed in this doc.
 
 ## Problem

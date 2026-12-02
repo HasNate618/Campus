@@ -96,3 +96,24 @@ def test_strip_model_links():
     out = substitute_card_links(cleaned, cards)
     assert "[Week 11 slides.pdf](/courses/7/content/12?file=9)" in out
     assert "c1" not in out
+
+
+def test_new_grade_becomes_a_card_linked_to_the_grades_page():
+    """A new score is the most actionable thing a sync can find, so it gets a
+    card — and the link must open that course, not the generic page."""
+    from sync.report import build_report
+
+    report = build_report(
+        run_id=1, started_at="2026-12-02T03:00:00", finished_at="2026-12-02T03:01:00",
+        duration_s=60.0, trigger="manual", status="ok",
+        stats={"files_new": 0, "files_changed": 0, "announcements_new": 0},
+        courses=[{"id": 6, "code": "SE 3309A", "term": "2026F"}],
+        deltas=[{"kind": "grade", "course_id": 6, "title": "Assignment 3",
+                 "grade": "98.33 %"}],
+        mining={}, course_failures=[], mining_failures=[], extraction_failures=[],
+    )
+    cards = [c for c in report.changes if c.kind == "grade"]
+    assert len(cards) == 1
+    assert cards[0].title == "Assignment 3"
+    assert cards[0].detail == "New grade: 98.33 %"
+    assert cards[0].href == "/grades?course=6"
