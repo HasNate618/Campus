@@ -19,13 +19,13 @@ import api.services as services
 def db(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE assignments (id INTEGER, course_id INTEGER, title TEXT, due_at TEXT, status TEXT, weight TEXT, notes TEXT)")
+    conn.execute("CREATE TABLE assignments (id INTEGER, course_id INTEGER, title TEXT, due_at TEXT, status TEXT, weight TEXT, notes TEXT, source TEXT, brightspace_folder_id INTEGER)")
     conn.execute("CREATE TABLE exams (id INTEGER, course_id INTEGER, title TEXT, starts_at TEXT, weight TEXT)")
     conn.execute("CREATE TABLE events (id INTEGER, course_id INTEGER, kind TEXT, title TEXT, starts_at TEXT, ends_at TEXT, notes TEXT)")
     conn.execute("CREATE TABLE courses (id INTEGER, code TEXT)")
     conn.execute("INSERT INTO courses VALUES (1,'SE 3351A')")
-    conn.execute("INSERT INTO assignments VALUES (1,1,'ISO same-day horizon','2026-12-02T04:59:59.000Z',NULL,NULL,NULL)")
-    conn.execute("INSERT INTO assignments VALUES (2,1,'space format','2026-12-02 12:00:00',NULL,NULL,NULL)")
+    conn.execute("INSERT INTO assignments VALUES (1,1,'ISO same-day horizon','2026-12-02T04:59:59.000Z',NULL,NULL,NULL,'brightspace',9001)")
+    conn.execute("INSERT INTO assignments VALUES (2,1,'space format','2026-12-02 12:00:00',NULL,NULL,NULL,'ai',NULL)")
 
     monkeypatch.setenv("CAMPUS_TIMEZONE", "America/Toronto")
     # Freeze 'now' at 2026-11-25 12:00 UTC so the horizon date is 2026-12-02.

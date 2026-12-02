@@ -414,22 +414,48 @@ def _dedupe_deadlines(rows: list[dict], title_key: str = "title",
     require the same course and the same LOCAL day so genuinely distinct
     deadlines (Lab 1 vs Lab 2, different dates) are never merged.
 
-    Keeps the FIRST of each group; the UNION orders assignments before exams
-    before events, so the canonical source wins.
+    Keeps the FIRST of each group, so the input order decides the winner: rows
+    are sorted below to put an authoritative Brightspace folder ahead of a
+    sentence the miner lifted from an announcement. Without that, `ORDER BY
+    due_at` (a STRING) happened to sort the mined row first — '2026-12-06T23:59'
+    < '2026-12-07T04:59:59.000Z' is the same local evening — and the real
+    assignment with its submission folder and marks was the one discarded.
     """
     from sync.mine import _fact_dupes
     tz = _local_tz()
+
+    def authority(r: dict) -> tuple:
+        # A real dropbox folder beats a mined sentence; a known due time beats
+        # none; then earliest due time.
+        return (
+            0 if r.get("brightspace_folder_id") else 1,
+            0 if (r.get("source") == "brightspace") else 1,
+            0 if r.get(date_key) else 1,
+            str(r.get(date_key) or ""),
+        )
+
+    ordered = sorted(rows, key=authority)
     out: list[dict] = []
     days: list[str] = []
-    for r in rows:
+    for r in ordered:
         day = _local_day(r.get(date_key), tz)
         title = str(r.get(title_key) or "")
-        dup = any(
-            out[i].get("course_id") == r.get("course_id")
-            and days[i] == day
-            and _fact_dupes(title, str(out[i].get(title_key) or ""), 0.6)
-            for i in range(len(out))
-        )
+        dup = False
+        for i in range(len(out)):
+            if out[i].get("course_id") != r.get("course_id"):
+                continue
+            if days[i] != day:
+                continue
+            # Two DIFFERENT dropbox folders are two different submissions, even
+            # on the same day and with overlapping names — that is exactly how
+            # "Assignment 03" (team, 90 marks) and "Assignment 3: Individual
+            # Report" (10 marks, submitted separately) are modelled in the LMS.
+            f1, f2 = out[i].get("brightspace_folder_id"), r.get("brightspace_folder_id")
+            if f1 and f2 and f1 != f2:
+                continue
+            if _fact_dupes(title, str(out[i].get(title_key) or ""), 0.6):
+                dup = True
+                break
         if not dup:
             out.append(r)
             days.append(day)
@@ -820,16 +846,22 @@ def events_next_days(days: int, course_id: int | None = None) -> list[dict]:
     now = _now_iso()
     later = (now_local(_cfg) + datetime.timedelta(days=days)).astimezone(
         datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    # source + brightspace_folder_id ride along so _dedupe_deadlines can prefer
+    # a real dropbox folder over a mined sentence. Without them every row looked
+    # equally authoritative and the winner was decided by string ordering.
     q = """SELECT a.id, a.course_id, c.code AS course_code, 'assignment' AS kind,
-                  a.title, a.due_at AS starts_at, NULL AS ends_at, NULL AS notes
+                  a.title, a.due_at AS starts_at, NULL AS ends_at, NULL AS notes,
+                  a.source AS source, a.brightspace_folder_id AS brightspace_folder_id
            FROM assignments a JOIN courses c ON c.id=a.course_id
            WHERE a.due_at BETWEEN ? AND ? AND (? IS NULL OR a.course_id=?)
            UNION ALL
-           SELECT e.id, e.course_id, c.code, 'exam', e.title, e.starts_at, NULL, NULL
+           SELECT e.id, e.course_id, c.code, 'exam', e.title, e.starts_at, NULL, NULL,
+                  'brightspace', NULL
            FROM exams e JOIN courses c ON c.id=e.course_id
            WHERE e.starts_at BETWEEN ? AND ? AND (? IS NULL OR e.course_id=?)
            UNION ALL
-           SELECT ev.id, ev.course_id, c.code, ev.kind, ev.title, ev.starts_at, ev.ends_at, ev.notes
+           SELECT ev.id, ev.course_id, c.code, ev.kind, ev.title, ev.starts_at, ev.ends_at, ev.notes,
+                  'event', NULL
            FROM events ev LEFT JOIN courses c ON c.id=ev.course_id
            WHERE ev.starts_at BETWEEN ? AND ? AND (? IS NULL OR ev.course_id=?)
            ORDER BY starts_at"""
