@@ -32,6 +32,10 @@ class SyncReport:
     failures: list[str]
     warnings: list[str] = field(default_factory=list)
     mined_items: list[ChangeCard] = field(default_factory=list)
+    # Still-true context (upcoming deadlines, recent announcements) gathered
+    # from the DB, so a run that changed nothing can still produce a digest
+    # worth reading. Populated after build_report, which stays pure.
+    standing: list[ChangeCard] = field(default_factory=list)
 
 
 def _md_escape(text: object) -> str:
@@ -175,7 +179,8 @@ def _path_name(path: object) -> str:
 def build_change_cards(report: SyncReport, limit: int = 40) -> list[ChangeCard]:
     """Assign sequential markers and cap the payload sent to the model."""
     out: list[ChangeCard] = []
-    for card in list(report.changes) + list(report.mined_items):
+    for card in (list(report.changes) + list(report.mined_items)
+                 + list(getattr(report, "standing", []) or [])):
         if len(out) >= limit:
             break
         out.append(ChangeCard(f"c{len(out) + 1}", card.course_id, card.course_code,
@@ -237,31 +242,47 @@ def _short_label(title: str, cap: int = 60) -> str:
 
 
 def render_digest_fallback(report: SyncReport) -> str:
-    cards = build_change_cards(report)
-    if not cards and not report.failures:
+    """Deterministic digest. Must still be useful when nothing changed: the
+    standing cards (upcoming deadlines, recent announcements) are the reason a
+    quiet run is not an empty page."""
+    changes = list(report.changes) + list(report.mined_items)
+    standing = list(getattr(report, "standing", []) or [])
+    deadlines = [c for c in standing if c.kind in ("assignment", "exam", "event")]
+    notices = [c for c in standing if c.kind == "announcement"]
+
+    def link(card: ChangeCard) -> str:
+        label = _short_label(card.title)
+        return f"[{label}]({card.href})" if card.href else label
+
+    if not changes and not standing and not report.failures:
         return "Nothing new in Brightspace since the last sync.\n"
 
     lines = ["## What changed", ""]
-    if cards:
-        for card in cards[:8]:
-            label = _short_label(card.title)
-            link = f"[{label}]({card.href})" if card.href else label
-            lines.append(f"- **{_md_escape(card.course_code)}** — {link}")
+    if changes:
+        for card in changes[:8]:
+            lines.append(f"- **{_md_escape(card.course_code)}** — {link(card)}")
     else:
-        lines.append("- Nothing new in Brightspace.")
+        lines.append("- Nothing new in Brightspace since the last sync.")
 
-    watch = [c for c in cards if c.kind in ("event", "exam", "assignment")]
-    lines += ["", "## Watch out for", ""]
-    if watch:
+    watch = [c for c in changes if c.kind in ("event", "exam", "assignment")]
+    if watch or deadlines:
+        lines += ["", "## Watch out for", ""]
+        for card in deadlines[:6]:
+            detail = (card.detail or "").strip().replace("\n", " ")
+            lines.append(f"- **{_md_escape(card.course_code)}** — {link(card)}"
+                         + (f" — {detail}" if detail else ""))
         for card in watch[:5]:
-            label = _short_label(card.title)
-            link = f"[{label}]({card.href})" if card.href else label
             detail = (card.detail or "").strip().replace("\n", " ")
             if len(detail) > 90:
                 detail = detail[:90].rstrip() + "…"
-            lines.append(f"- {link}" + (f" — {detail}" if detail else ""))
-    else:
-        lines.append("- No upcoming deadlines changed.")
+            lines.append(f"- {link(card)}" + (f" — {detail}" if detail else ""))
+
+    if notices:
+        lines += ["", "## Recently posted", ""]
+        for card in notices[:6]:
+            detail = (card.detail or "").strip().replace("\n", " ")
+            lines.append(f"- **{_md_escape(card.course_code)}** — {link(card)}"
+                         + (f" — {detail}" if detail else ""))
 
     if report.failures:
         lines += ["", "## Needs attention", ""]

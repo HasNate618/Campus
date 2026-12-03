@@ -302,6 +302,10 @@ class Config:
     # on demand with `python -m sync extract --file <path>`
     term_dates: dict = field(default_factory=dict)  # {"2026F": "2026-09-01"} — anchors class events
     digest_announcement_days: int = 365  # digest backfills undigested announcements this far back (self-limiting: each is digested once)
+    # Standing context, so a quiet run still produces a useful digest: forward
+    # window for deadlines, backward window for announcements. 0 disables.
+    digest_days_ahead: int = 14
+    digest_days_back: int = 7
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":

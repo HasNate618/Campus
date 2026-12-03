@@ -26,12 +26,21 @@ log = logging.getLogger(__name__)
 _SYSTEM = """You write a tiny study digest for a university student. They scan
 it in ten seconds; they do not read essays.
 
+Cards come in two flavours. Cards under "Change cards" happened in the last
+sync. Cards under "Still true" are standing context: deadlines still ahead and
+announcements still recent, which have NOT necessarily changed since yesterday.
+
 Rules:
-- Use only the supplied change cards. At most 120 words TOTAL.
+- Use only the supplied cards. At most 120 words TOTAL.
 - Sections, in this order, each a heading followed by short bullets:
   ## What changed
   ## Watch out for
+  ## Recently posted
   Include ## Needs attention only when failures are listed.
+- Never say "nothing changed" when standing cards exist: put the upcoming
+  deadlines in Watch out for and the announcements in Recently posted, and say
+  "Nothing new since the last sync" in one short line under What changed.
+- A deadline under Watch out for always carries its due date.
 - One bullet per item. Each bullet is ONE short line: course code, then the
   fact, then its marker once, e.g. "- SE 3352A: new slides on architectural
   styles [c1]". Never repeat a marker.
@@ -51,13 +60,27 @@ _MAX_CHARS = 8000
 _MAX_TOKENS = 3000
 
 
-def _prompt(cards: list[ChangeCard], report: SyncReport) -> str:
-    lines = ["Change cards (title and excerpt only):"]
-    for card in cards:
-        line = f"[{card.marker}] {card.course_code} · {card.kind}: {card.title}"
-        if card.detail:
-            line += f" — {str(card.detail)[:240]}"
-        lines.append(line)
+def _prompt(cards: list[ChangeCard], report: SyncReport, n_fresh: int) -> str:
+    lines: list[str] = []
+    # build_change_cards() emits changes, then mined items, then standing
+    # context, so the first n_fresh cards are this run's findings.
+    fresh = cards[:n_fresh]
+    standing = cards[n_fresh:]
+
+    def render(title: str, group: list[ChangeCard]) -> None:
+        if not group:
+            return
+        lines.append(f"{title} (title and excerpt only):")
+        for card in group:
+            line = f"[{card.marker}] {card.course_code} · {card.kind}: {card.title}"
+            if card.detail:
+                line += f" — {str(card.detail)[:240]}"
+            lines.append(line)
+
+    render("Change cards", fresh)
+    render("Still true (may be unchanged)", standing)
+    if not fresh and not standing:
+        lines.append("Change cards: none.")
     for failure in report.failures[:10]:
         lines.append(f"[failure] {failure}")
     return "\n".join(lines)
@@ -74,6 +97,7 @@ def _clean_model_output(raw: str, cards: list[ChangeCard]) -> str:
 def make_digest(cfg, model: str | None, report: SyncReport) -> tuple[str, str]:
     """Return (markdown, generated_by). Never raises into the sync path."""
     cards = build_change_cards(report)
+    n_fresh = len(list(report.changes)) + len(list(report.mined_items))
     fallback = render_digest_fallback(report)
     endpoints = cfg.llm_endpoints()
     if not endpoints:
@@ -83,7 +107,7 @@ def make_digest(cfg, model: str | None, report: SyncReport) -> tuple[str, str]:
         "model": model or cfg.llm_model,
         "messages": [
             {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": _prompt(cards, report)},
+            {"role": "user", "content": _prompt(cards, report, n_fresh)},
         ],
         "temperature": 0.2,
         "max_tokens": _MAX_TOKENS,

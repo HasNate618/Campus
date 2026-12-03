@@ -14,12 +14,15 @@ import datetime
 import hashlib
 import html
 import json
+import logging
 import re
 import subprocess
 import sys
 import time
 import urllib.parse
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 import httpx
 
@@ -1601,6 +1604,20 @@ class SyncEngine:
 
         if report.status == "failed":
             return
+
+        # A run that changed nothing still has something to say: the deadline
+        # on Thursday and last week's announcement. Gather them before the
+        # digest is built, since build_report works only from this run's deltas.
+        from sync.standing import build_standing_cards
+        try:
+            report.standing = build_standing_cards(
+                self.cfg, self.db.conn,
+                skip=list(report.changes) + list(report.mined_items))
+        except Exception as exc:
+            log.warning("digest: standing context unavailable (%s: %s)",
+                        type(exc).__name__, str(exc)[:200])
+            report.standing = []
+
         from sync.digest import make_digest
 
         logs.mkdir(parents=True, exist_ok=True)

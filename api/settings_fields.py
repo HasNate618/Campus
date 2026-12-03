@@ -190,6 +190,10 @@ REGISTRY: dict[str, Field] = {
                                       v_int(1, 100_000), group="advanced"),
     "digest_announcement_days": Field("digest_announcement_days", "int",
                                       v_int(0, 100_000), group="advanced"),
+    "digest_days_ahead": Field("digest_days_ahead", "int",
+                               v_int(0, 365), group="advanced"),
+    "digest_days_back": Field("digest_days_back", "int",
+                              v_int(0, 365), group="advanced"),
 }
 
 

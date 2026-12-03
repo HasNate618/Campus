@@ -122,6 +122,8 @@ export const FIELD_META: Record<string, FieldMeta> = {
 	office_convert_timeout_s: { label: "Office convert timeout (s)", group: "advanced", order: 5 },
 	digest_pdf_excerpt_chars: { label: "PDF excerpt for digest (chars)", group: "content", order: 5 },
 	digest_announcement_days: { label: "Announcement backfill (days)", group: "advanced", order: 6 },
+	digest_days_ahead: { label: "Digest: days ahead for deadlines", group: "advanced", order: 7 },
+	digest_days_back: { label: "Digest: days back for announcements", group: "advanced", order: 8 },
 };
 
 export function metaFor(key: string): FieldMeta {

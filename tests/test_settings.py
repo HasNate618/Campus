@@ -125,6 +125,8 @@ def test_registry_shape():
         "ntfy_url", "mcp_urls",
         "max_file_size", "max_extract_size", "office_convert_timeout_s",
         "digest_announcement_days",
+        "digest_days_ahead",
+        "digest_days_back",
     }
     # Paths and passwords must never be writable from the web.
     for forbidden in ("data_root", "db_path", "token_dir", "web_password",
