@@ -1,3 +1,12 @@
-fastapi>=0.115.0
+# Pinned to the version the campus image ships. An unpinned floor pulled
+# fastapi 0.165.1 into CI, which raises inside its own telemetry ASGI
+# middleware (`get_logger() takes 1 positional argument`), failing every
+# route test. Bump deliberately, after the suite passes against it.
+fastapi==0.165.0
+# fastapi 0.165's telemetry ASGI middleware calls get_logger(...) with the
+# pre-1.46 signature. opentelemetry-api 1.46.0 changed that signature, so every
+# route test died inside the middleware (`get_logger() takes 1 positional
+# argument but 3 were given`). The campus image ships 1.45.2.
+opentelemetry-api<1.46
 uvicorn[standard]>=0.32.0
 sse-starlette>=2.1.0
