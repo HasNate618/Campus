@@ -47,7 +47,15 @@ def test_events_next_days_exposes_a_local_deadline(monkeypatch):
     assert rows[0]["timezone"] == "America/Toronto"
 
 
-def test_naive_due_at_is_parsed_as_utc(cfg):
+def test_naive_T_due_at_is_parsed_as_local(cfg):
+    """Mined wall time. D2L always sends a zone; only the miner writes a
+    zone-less `T`, and it is copying prose, so the value is already local."""
     d = parse_harness_dt("2026-11-29T23:59", cfg)
+    assert d.utcoffset() is not None
+    assert d.hour == 23, "must stay 23:59, not shift to 18:59"
+
+
+def test_space_separated_naive_is_still_utc(cfg):
+    """SQLite's datetime('now') shape keeps its UTC meaning."""
+    d = parse_harness_dt("2026-11-29 23:59:00", cfg)
     assert d.tzinfo == dt.timezone.utc
-    assert d.astimezone(cfg and __import__("zoneinfo").ZoneInfo("America/Toronto")).hour == 18

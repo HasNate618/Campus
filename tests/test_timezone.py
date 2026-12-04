@@ -40,8 +40,17 @@ def test_date_only_stays_the_lms_calendar_day(cfg):
     assert fmt_local("2026-12-01", cfg) == "Tue Dec 01, 2026 12:00"
 
 
-def test_naive_datetime_is_treated_as_utc(cfg):
-    assert fmt_local("2026-11-29T23:59", cfg) == "Sun Nov 29, 2026 18:59"
+def test_naive_T_datetime_is_local_wall_time(cfg):
+    """A zone-less ISO value is the miner quoting prose, so it is local.
+
+    D2L always sends a zone; SQLite writes `space` and UTC. The naive `T` shape
+    only comes from the miner, which copies what an announcement says ("due
+    11:59 pm"). Reading it as UTC showed a 23:59 deadline as 18:59 and the model
+    quoted the shifted time back. Measured across the DB, these values cluster
+    at 9-17 and 23:59 — class times and deadlines, not UTC instants.
+    """
+    assert fmt_local("2026-11-29T23:59", cfg) == "Sun Nov 29, 2026 23:59"
+    assert fmt_local("2026-11-12T10:30", cfg) == "Thu Nov 12, 2026 10:30"
 
 
 def test_sqlite_space_separated_utc_is_supported(cfg):

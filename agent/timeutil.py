@@ -45,8 +45,12 @@ def parse_harness_dt(value: str | None, cfg: Config | None = None) -> dt.datetim
     - `...Z` and offsets are UTC/aware already.
     - date-only is a deadline labelled by the LMS in local calendar terms; noon
       keeps DST-safe day semantics (same rule as web/src/lib/format.ts).
-    - naive datetime is assumed to be UTC, which is what SQLite's
-      datetime('now') and D2L's payloads actually write.
+    - naive `space` datetime is UTC: that is the shape SQLite's datetime('now')
+      writes, and every column written by the app uses it.
+    - naive `T` datetime is LOCAL wall time. D2L always sends a zone, so a
+      zone-less ISO value is the miner quoting prose ("due 11:59 pm"), which is
+      local. Reading those as UTC showed a 23:59 deadline as 18:59 in the
+      prompt, and the model quoted it back that way.
     """
     if not value or not isinstance(value, str):
         return None
@@ -63,6 +67,9 @@ def parse_harness_dt(value: str | None, cfg: Config | None = None) -> dt.datetim
             # date-only: interpret in the user's zone, not as UTC midnight.
             parsed = dt.datetime.combine(parsed.date(), dt.time(12, 0),
                                          tzinfo=tz(cfg))
+        elif "T" in value:
+            # Mined wall time ("11:59 pm" in an announcement), already local.
+            parsed = parsed.replace(tzinfo=tz(cfg))
         else:
             parsed = parsed.replace(tzinfo=dt.timezone.utc)
     return parsed

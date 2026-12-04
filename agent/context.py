@@ -156,6 +156,33 @@ def class_events(cfg: Config, db: DB, course_id: int | None, days: int) -> list[
     return sorted(events, key=lambda e: e["ts"])
 
 
+def _one_row_per_deadline(events: list[dict], cfg: Config) -> list[dict]:
+    """Collapse rows that describe the same deadline to the most useful one.
+
+    A deadline can arrive twice: as an assignment, and as an `events` row the
+    miner wrote from announcement prose. Listing both made the prompt repeat
+    itself, and the copy that survived the model's attention was sometimes the
+    mined one with the worse timestamp. Prefer the row that carries a status
+    (i.e. came from the LMS) and a zone-bearing timestamp.
+    """
+    def rank(e: dict) -> tuple:
+        ts = str(e.get("ts") or "")
+        return (0 if e.get("status") else 1, 0 if ts.endswith("Z") else 1)
+
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for e in sorted(events, key=rank):
+        inst = parse_harness_dt(e.get("ts") or e.get("when"), cfg)
+        key = (e.get("code"),
+               " ".join(str(e.get("title") or "").lower().split()),
+               inst.date().isoformat() if inst else "")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out
+
+
 def upcoming_events(cfg: Config, db: DB, course_id: int | None, days: int = 7) -> list[dict]:
     """Next N days: classes (computed) + assignments + exams + hand-created events."""
     # The bounds must be UTC strings like the stored values. A tz-aware literal
@@ -194,6 +221,7 @@ def upcoming_events(cfg: Config, db: DB, course_id: int | None, days: int = 7) -
     rows = db.conn.execute(q, args).fetchall()
     events = [dict(r) | {"when": _fmt(r["due_at"] or r["starts_at"], cfg),
                          "ts": r["due_at"] or r["starts_at"]} for r in rows]
+    events = _one_row_per_deadline(events, cfg)
     events.extend(class_events(cfg, db, course_id, days))
     events.sort(key=lambda e: parse_harness_dt(
         e.get("ts") or e.get("when"), cfg)
