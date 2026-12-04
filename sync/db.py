@@ -7,8 +7,11 @@ courses.brightspace_org_unit_id. All other tables are read-only here
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema.sql"
 
@@ -30,7 +33,7 @@ class DB:
         # sync_runs gained mining counters after the table shipped; finish_sync
         # writes them on every run, so an un-migrated DB crashes at the finish.
         rcols = {r[1] for r in self.conn.execute("PRAGMA table_info(sync_runs)")}
-        for col in ("events_added", "assignments_added"):
+        for col in ("events_added", "assignments_added", "grade_values_changed"):
             if col not in rcols:
                 self.conn.execute(
                     f"ALTER TABLE sync_runs ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
@@ -466,10 +469,24 @@ class DB:
         return cur.lastrowid or 0
 
     def finish_sync(self, run_id: int, status: str, **counts) -> None:
-        cols = ", ".join(f"{k}=?" for k in counts)
+        """Record how the run went.
+
+        Column names come from the caller's kwargs, so a stat with no matching
+        column used to abort the UPDATE — and with it the whole run, which then
+        reported `failed` and 0 courses while the sweep had actually worked. A
+        new counter (grade_values_changed) did exactly that on every run for
+        three days. Unknown keys are dropped here rather than trusted, so a
+        counter added in future degrades to "not recorded" at worst.
+        """
+        known = {r[1] for r in self.conn.execute("PRAGMA table_info(sync_runs)")}
+        unknown = [k for k in counts if k not in known]
+        if unknown:
+            log.warning("finish_sync: ignoring counters with no column: %s", unknown)
+        safe = {k: v for k, v in counts.items() if k in known}
+        cols = "".join(f", {k}=?" for k in safe)
         self.conn.execute(
-            f"UPDATE sync_runs SET finished_at=datetime('now'), status=?, {cols} WHERE id=?",
-            (status, *counts.values(), run_id),
+            f"UPDATE sync_runs SET finished_at=datetime('now'), status=?{cols} WHERE id=?",
+            (status, *safe.values(), run_id),
         )
         self.conn.commit()
 

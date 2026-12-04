@@ -307,6 +307,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     files_changed       INTEGER NOT NULL DEFAULT 0,
     announcements_new   INTEGER NOT NULL DEFAULT 0,
     facts_added         INTEGER NOT NULL DEFAULT 0,
+    grade_values_changed INTEGER NOT NULL DEFAULT 0,
     pdfs_extracted      INTEGER NOT NULL DEFAULT 0,
     events_added        INTEGER NOT NULL DEFAULT 0,
     assignments_added   INTEGER NOT NULL DEFAULT 0,
