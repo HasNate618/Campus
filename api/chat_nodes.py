@@ -45,6 +45,11 @@ ON CONFLICT(session_id, id) DO UPDATE SET
     position   = excluded.position,
     data_json  = excluded.data_json,
     updated_at = excluded.updated_at
+WHERE chat_nodes.parent_id IS NOT excluded.parent_id
+   OR chat_nodes.role      IS NOT excluded.role
+   OR chat_nodes.content   IS NOT excluded.content
+   OR chat_nodes.position  IS NOT excluded.position
+   OR chat_nodes.data_json IS NOT excluded.data_json
 """
 
 
@@ -93,9 +98,13 @@ def _insert_rows(db, session_id: int, nodes: list[dict] | None) -> tuple[int, in
         row = _row_for(session_id, node, idx)
         if row is None:
             continue
-        db.conn.execute(_UPSERT, row)
+        cur = db.conn.execute(_UPSERT, row)
         if str(node.get("id")) in existing:
-            updated += 1
+            # The upsert carries a WHERE, so an unchanged node affects no row
+            # and must not be counted: otherwise every re-save looked like a
+            # change and restamped the conversation (see bump_rev).
+            if cur.rowcount:
+                updated += 1
         else:
             added += 1
             existing.add(str(node.get("id")))
@@ -115,14 +124,19 @@ def save_nodes(db, session_id: int, nodes: list[dict] | None,
     # from the tree — the very failure this module exists to prevent.
     have = db.conn.execute(
         "SELECT COUNT(*) FROM chat_nodes WHERE session_id=?", (session_id,)).fetchone()[0]
+    adopted = 0
     if not have:
         legacy = _legacy_tree(db, session_id)
-        _insert_rows(db, session_id, legacy.get("nodes") or [])
+        # Counted as an add: these rows only exist because of this call, and the
+        # insert below will find them already present (identical, so it scores
+        # no change of its own).
+        adopted, _ = _insert_rows(db, session_id, legacy.get("nodes") or [])
         # Carry the open branch across too; otherwise the first save of an
         # adopted session reloads it on a different branch than the user left.
         if legacy.get("activeNodeId") and not active_node_id(db, session_id):
             set_active_node(db, session_id, legacy["activeNodeId"])
     added, updated = _insert_rows(db, session_id, nodes)
+    added += adopted
     removed = 0
     for nid in deleted_ids or []:
         nid = str(nid or "").strip()

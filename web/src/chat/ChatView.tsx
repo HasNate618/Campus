@@ -36,7 +36,7 @@ import { ZenMarkdown } from "@/lib/ZenMarkdown";
 import type { CitationMeta } from "@/lib/md";
 import { fileRefAction } from "@/lib/fileRefAction";
 import { WORKSPACE_OPEN_EVENT, type ResolvedRef } from "@/lib/refs";
-import { useChat, pathFor, type Citation, type MsgNode, type StepItem } from "./ChatContext";
+import { activityAt, useChat, pathFor, type Citation, type MsgNode, type StepItem } from "./ChatContext";
 import { rootBranches } from "@/lib/chatTree";
 import type { Course } from "@/types";
 
@@ -1388,7 +1388,7 @@ export function ChatView({ courseId, course, courses, onPickCourse }: Props) {
 									>
 										<span className="popover-title">{s.title}</span>
 										<span className="popover-time">
-											{fmtRelative(new Date(s.updatedAt).toISOString())}
+											{fmtRelative(new Date(activityAt(s)).toISOString())}
 										</span>
 									</button>
 									<button

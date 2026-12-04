@@ -373,6 +373,19 @@ function clampTimes(s: ChatSession): ChatSession {
 	};
 }
 
+/** When this conversation last saw activity, for display and ordering.
+ *
+ * The server's stamp wins whenever we have one. `updatedAt` is this device's
+ * own clock, and it goes wrong in both directions: a bulk re-save once wrote
+ * the same "now" onto every chat (the whole sidebar read "just now"), and a
+ * device whose clock ran fast kept claiming its cached tree was newest. A
+ * session that has never been saved has no server stamp, so it falls back to
+ * the local clock — the only case where the local clock means anything.
+ */
+export function activityAt(s: { serverUpdatedAt?: number; updatedAt?: number }): number {
+	return s.serverUpdatedAt || s.updatedAt || 0;
+}
+
 function loadSessions(): ChatSession[] {
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
@@ -551,7 +564,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 		return Math.min(t, Date.now());
 	}
 
-	/** Stable client id for a server-backed session.
+/** Stable client id for a server-backed session.
 	 *
 	 * Must be DERIVED from the server id, not minted fresh. The active-session
 	 * map (`activeMap`, persisted per course in localStorage) stores these ids,
@@ -1073,7 +1086,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			return (
 				sessions
 					.filter((s) => s.courseId === courseId)
-					.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+					.sort((a, b) => activityAt(b) - activityAt(a))[0] ?? null
 			);
 		},
 		[sessions, activeMap, serverReady],
@@ -1286,7 +1299,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				.filter((s) => s.nodesLoaded === false || s.nodesStale)
 				.filter((s) => !prefetchedRef.current.has(s.id))
 				.filter((s) => (s.nodeCount ?? 0) <= PREFETCH_MAX_NODES)
-				.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+				.sort((a, b) => activityAt(b) - activityAt(a))
 				.slice(0, budget);
 			void (async () => {
 				let nodesBudget = PREFETCH_TOTAL_NODES;

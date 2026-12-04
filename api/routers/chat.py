@@ -493,10 +493,24 @@ def put_session(sid: int, body: SessionUpdate):
     cfg = Config.load()
     db = DB(cfg.db_path)
     try:
-        row = db.conn.execute("SELECT id FROM chat_sessions WHERE id=?", (sid,)).fetchone()
+        row = db.conn.execute(
+            "SELECT id, title, model, active_node_id FROM chat_sessions WHERE id=?",
+            (sid,)).fetchone()
         if not row:
             raise HTTPException(404, "session not found")
         write_model = "model" in body.model_fields_set
+        write_active = "activeNodeId" in body.model_fields_set
+        # Did anything in the metadata actually change? Opening a conversation
+        # saves it back unchanged, and a save used to stamp updated_at
+        # unconditionally — so simply READING a chat moved it to "just now" in
+        # every other device's list. Only real edits restamp now.
+        # `activeNodeId` is deliberately NOT part of this: which branch is open
+        # is per-device UI state, not movement in the conversation (the merge
+        # code refuses to adopt another device's branch for the same reason).
+        meta_changed = (
+            (body.title is not None and body.title != row["title"])
+            or (write_model and ( body.model or None) != (row["model"] or None))
+        )
         # updated_at is the SERVER's clock, not the epoch the client supplied.
         # Accepting the client's was a wall-clock race between devices: a phone
         # whose clock ran a few seconds fast stamped a time in the near future,
@@ -506,15 +520,16 @@ def put_session(sid: int, body: SessionUpdate):
         # needs one clock both devices share, and that is the server's. The
         # per-session activity time that client stamps existed to protect still
         # survives, because a save now sends only the sessions that changed.
+        # No updated_at here: the restamp belongs to bump_rev, which only runs
+        # when the conversation actually moved.
         db.conn.execute(
             "UPDATE chat_sessions SET "
             "  title = COALESCE(?, title), "
             "  active_node_id = CASE WHEN ? THEN ? ELSE active_node_id END, "
-            "  model = CASE WHEN ? THEN ? ELSE model END, "
-            "  updated_at = datetime('now') "
+            "  model = CASE WHEN ? THEN ? ELSE model END "
             "WHERE id=?",
             (body.title,
-             int("activeNodeId" in body.model_fields_set),
+             int(write_active),
              body.activeNodeId,
              int(write_model),
              body.model,
@@ -530,12 +545,13 @@ def put_session(sid: int, body: SessionUpdate):
         if write_nodes or body.deletedNodeIds:
             counts = chat_nodes.save_nodes(
                 db, sid, body.nodes if write_nodes else None, body.deletedNodeIds)
-        elif body.title is not None or write_model:
-            # Session metadata moved without any node changing. It is still a
-            # change other devices should notice, and bump_rev is what moves the
-            # revision and restamps updated_at. (save_nodes already bumped it
-            # when it wrote, so this would otherwise count the same save twice.)
+        if meta_changed and not (counts["added"] or counts["updated"] or counts["removed"]):
+            # A rename, a model switch, or a moved branch still counts as
+            # movement, and bump_rev is what advances rev and restamps
+            # updated_at. save_nodes already bumped when it wrote, so this
+            # cannot double-count the same save.
             chat_nodes.bump_rev(db, sid)
+
         # The pointer is written verbatim above because it may name a node this
         # very save created, so it can only be validated now that the rows are
         # in. A dangling active_node_id is not cosmetic: the client builds the
