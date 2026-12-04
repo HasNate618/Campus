@@ -171,6 +171,10 @@ class SyncEngine:
         # Hard extraction failures for this run. Deliberate skips (oversize,
         # long scan, unsupported type) are not failures and stay out.
         self.extraction_failures: list[str] = []
+        # Modules whose child fetch failed (see the content walk). Kept apart
+        # from extraction failures: this is "we may be missing a whole branch
+        # of the course", not "one file would not convert".
+        self.content_failures: list[str] = []
         self._last_miner_raw: str | None = None  # raw miner output for audit provenance
         # Courses whose fact mining failed this run. Mining is best-effort, but a
         # failure is NOT retried by a later sync: the delta gate keys on this
@@ -256,8 +260,19 @@ class SyncEngine:
                         _children = self.client.get(
                             self.client.le(org_unit, f"/content/modules/{bs_id}/structure/"))
                         children = _children if isinstance(_children, list) else []
-                    except D2LError:
-                        pass
+                    except Exception as exc:
+                        # Do NOT swallow this. A failed structure fetch leaves the
+                        # module looking empty, and an empty module is
+                        # indistinguishable from one the instructor never filled
+                        # in — so content would go missing with no trace. ECE
+                        # 4436A's "Labs & Assignments" module is empty in the
+                        # mirror; if the fetch is what failed, this is how we find
+                        # out.
+                        self.content_failures.append(
+                            f"course {course_id}: module {bs_id} "
+                            f"({str(item.get('Title') or '')[:40]}) structures "
+                            f"{type(exc).__name__}: {str(exc)[:120]}")
+                        log.warning("content module %s structure failed: %s", bs_id, exc)
                     walk(children, bs_id, path_parts + [_safe_name(item.get("Title", ""))], 0)
                 else:  # topic
                     ttype = item.get("TopicType", 0)
@@ -1550,6 +1565,9 @@ class SyncEngine:
                 mining=mining, course_failures=self.course_failures,
                 mining_failures=self.mining_failures,
                 extraction_failures=self.extraction_failures,
+                # A branch of a course we could not read is a warning on the run,
+                # not a failure: the rest of the sync is still valid.
+                warnings=self.content_failures,
             )
             if not dry_run:
                 self.write_run_artifacts(report)

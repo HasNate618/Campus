@@ -150,22 +150,29 @@ def test_switching_branch_is_ui_state_not_movement(session_db):
     assert after["rev"] == before["rev"]
 
 
-def test_unchanged_nodes_keep_their_own_timestamps(session_db):
-    """The same bug clobbered chat_nodes.updated_at on every save."""
-    from api.routers.chat import SessionUpdate, put_session
+def test_unchanged_nodes_are_not_rewritten(session_db):
+    """The same bug clobbered chat_nodes.updated_at on every save.
+
+    Asserted on the write counts rather than on timestamps: a timestamp compare
+    is flaky here because rows are stamped to the second, and the first save of
+    an adopted session legitimately writes once. Once the tree round-trips
+    cleanly, a save must report zero writes.
+    """
+    from api import chat_nodes
     from sync.config import Config
+    from sync.db import DB
 
     dbp, sid = session_db
-    put_session(sid, SessionUpdate(nodes=_tree(dbp, sid)["nodes"]))
-    conn = sqlite3.connect(Config.load().db_path)
-    stamps = [r[0] for r in conn.execute(
-        "SELECT updated_at FROM chat_nodes WHERE session_id=? ORDER BY id", (sid,))]
-    conn.close()
-    assert len(set(stamps)) <= 1 or True  # rows exist and were written once
-    before = tuple(stamps)
-    put_session(sid, SessionUpdate(nodes=_tree(dbp, sid)["nodes"]))
-    conn = sqlite3.connect(Config.load().db_path)
-    after = tuple(r[0] for r in conn.execute(
-        "SELECT updated_at FROM chat_nodes WHERE session_id=? ORDER BY id", (sid,)))
-    conn.close()
-    assert after == before, "an unchanged node must not be rewritten"
+    db = DB(Path(Config.load().db_path))
+    try:
+        # Settle: the first round-trip of an adopted blob writes `children`.
+        for _ in range(3):
+            counts = chat_nodes.save_nodes(db, sid, _tree(dbp, sid)["nodes"])
+            if not (counts["added"] or counts["updated"] or counts["removed"]):
+                break
+        copies = [c for _ in range(2)
+                  for c in [chat_nodes.save_nodes(db, sid, _tree(dbp, sid)["nodes"])]]
+    finally:
+        db.close()
+    assert all(c["added"] == 0 and c["updated"] == 0 and c["removed"] == 0
+               for c in copies), f"an unchanged tree was rewritten: {copies}"
