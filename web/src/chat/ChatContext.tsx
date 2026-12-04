@@ -110,6 +110,12 @@ export interface ChatSession {
 	/** The server's `updatedAt` for this session as of the last index refresh,
 	 *  so an open can tell whether its stored tree is worth re-fetching. */
 	serverUpdatedAt?: number;
+	/** Signature of the tree this device last PUSHED for this session.
+	 *  Persisted with the cache: on a reload the save loop starts with an empty
+	 *  fingerprint map, so without this every cached conversation looked
+	 *  "changed" and was re-uploaded once per page load — and the server stamps
+	 *  `updated_at` at save time, so the whole sidebar read "just now". */
+	syncedSig?: string;
 	/** The last server REVISION this device saw for the conversation. Freshness
 	 *  is decided by comparing this to the index, never by comparing clocks:
 	 *  each device stamps its own time, so a fast clock could keep one device's
@@ -686,6 +692,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 		return merged;
 	}
 
+	// Trust what this device already pushed, before the first save tick.
+	//
+	// `syncedRef` is in-memory, so a reload started it empty and the save loop
+	// treated every cached conversation as "changed" — one PUT each, every page
+	// load. The server stamps `updated_at` from its own clock, so a browsing
+	// session rewrote the timestamps of chats nobody had touched and the whole
+	// sidebar read "just now". A session is only trusted when its cached
+	// signature still matches the stored `syncedSig`, so genuine offline edits
+	// (and anything normalization altered) are still pushed.
+	useEffect(() => {
+		for (const s of sessionsRef.current) {
+			if (s.serverId == null || !s.syncedSig) continue;
+			if (sessionSignature(s) !== s.syncedSig) continue;
+			syncedRef.current.set(s.serverId, { sig: s.syncedSig, rev: s.serverRev });
+		}
+		// Mount only: this is the baseline of the cache we loaded.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
+
 	// Load server-side sessions once on mount (source of truth; localStorage is
 	// only an offline cache now).
 	// The INDEX, not the trees. Fetching every tree up front measured 42.6 MB
@@ -831,8 +856,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 		if (savingRef.current) return;
 		savingRef.current = true;
 		const markSynced = (serverId: number, s: ChatSession) => {
+			const sig = sessionSignature(s);
+			// Persisted with the session so the next page load knows this tree is
+			// already on the server (see the seeding effect below).
+			s.syncedSig = sig;
 			syncedRef.current.set(serverId, {
-				sig: sessionSignature(s),
+				sig,
 				rev: s.serverRev,
 			});
 		};
@@ -1159,8 +1188,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 						// this device has not managed to save would be treated as
 						// synced and never pushed.
 						if (s.serverId != null && x.nodes.every((n) => fetchedIds.has(n.id))) {
+							const sig = sessionSignature(next);
+							next.syncedSig = sig;
 							syncedRef.current.set(s.serverId, {
-								sig: sessionSignature(next),
+								sig,
 								rev: next.serverRev,
 							});
 						}
