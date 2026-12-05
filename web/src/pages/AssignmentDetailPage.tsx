@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ExternalLink, Paperclip } from 'lucide-react'
+import { ArrowLeft, Download, ExternalLink, Paperclip } from 'lucide-react'
 import { api } from '@/api/client'
 import { useZoneKeys } from '@/lib/keynav'
 import { useChat } from '@/chat/ChatContext'
@@ -173,16 +173,30 @@ export function AssignmentDetailPage() {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
             {a.attachments.map((at) =>
               at.local ? (
-                <a
-                  key={at.FileId}
-                  className="chip"
-                  href={`/api/assets/${encodeURI(at.local)}`}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  style={{ textDecoration: 'none', color: 'inherit' }}
-                >
-                  <Paperclip size={11} style={{ verticalAlign: -2 }} /> {at.FileName}
-                </a>
+                // Two affordances on purpose: the chip opens the file (a PDF
+                // reads in the browser viewer), the icon SAVES it. Same-origin
+                // `download` forces the save; without it a PDF just opens and
+                // the reader has to know to use the viewer's own save button.
+                <span key={at.FileId} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                  <a
+                    className="chip"
+                    href={`/api/assets/${encodeURI(at.local)}`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    style={{ textDecoration: 'none', color: 'inherit' }}
+                  >
+                    <Paperclip size={11} style={{ verticalAlign: -2 }} /> {at.FileName}
+                  </a>
+                  <a
+                    className="icon-btn"
+                    href={`/api/assets/${encodeURI(at.local)}`}
+                    download={at.FileName}
+                    title={`Download ${at.FileName}`}
+                    aria-label={`Download ${at.FileName}`}
+                  >
+                    <Download size={12} />
+                  </a>
+                </span>
               ) : (
                 <span key={at.FileId} className="chip">
                   <Paperclip size={11} style={{ verticalAlign: -2 }} /> {at.FileName}
