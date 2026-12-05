@@ -661,6 +661,51 @@ class SyncEngine:
             print(f"  dropbox quickLinks → local assignment pages: {n}")
 
     # ── dropbox (assignments) ───────────────────────────────────────────
+    def _fetch_linked_file(self, href: str) -> bytes | None:
+        """Bytes for a D2L coursefile quickLink, or None.
+
+        The href is the dropbox dialog URL, which 302s to
+        `/content/enforced/<ou>-<offering>/<path>`; that root needs the BROWSER
+        session, not the API bearer token, so the cookies saved at auth time are
+        replayed. External links (a documentation site, say) are left alone.
+        """
+        import httpx
+        import urllib.parse as _up
+
+        host = (_up.urlparse(href).hostname or "").lower()
+        allowed = [h.lower() for h in (getattr(self.cfg, "brightspace_hosts", ()) or ())]
+        if not host or (allowed and not any(host == h or host.endswith("." + h) for h in allowed)):
+            return None
+        cookie_file = Path(str(self.cfg.token_dir)) / "cookies.json"
+        if not cookie_file.exists():
+            log.warning("linked file needs a session cookie; none stored: %s", href[:80])
+            return None
+        try:
+            data = json.loads(cookie_file.read_text())
+        except Exception:
+            return None
+
+        def _matches(domain: str) -> bool:
+            d = (domain or "").lstrip(".").lower()
+            return bool(d) and (host == d or host.endswith("." + d))
+
+        jar = {c["name"]: c["value"] for c in data.get("cookies", [])
+               if _matches(c.get("domain", ""))}
+        try:
+            r = httpx.get(href, cookies=jar, follow_redirects=True, timeout=60)
+            if r.status_code != 200 or not r.content:
+                return None
+            if len(r.content) > self.cfg.max_file_size:
+                return None
+            ctype = (r.headers.get("content-type") or "").lower()
+            if ctype.startswith("text/html"):
+                # a login/error page, not a file
+                return None
+            return r.content
+        except Exception as exc:
+            log.warning("linked file fetch failed (%s): %s", href[:70], exc)
+            return None
+
     def _download_assignment_attachments(self, course_id: int, org_unit: int, folder_id: int,
                                          folder_name: str, attachments: list,
                                          course_dir: Path) -> None:
@@ -671,17 +716,30 @@ class SyncEngine:
         adir = course_dir / "Assignments" / _safe_name(folder_name)
         adir.mkdir(parents=True, exist_ok=True)
         for at in attachments:
-            fname = _safe_name(at.get("FileName") or f"attachment-{at.get('FileId')}")
+            fname = _safe_name(at.get("FileName") or at.get("LinkName")
+                               or f"attachment-{at.get('FileId') or at.get('LinkId')}")
             dest = adir / fname
             if not (dest.exists() and dest.stat().st_size > 0):
+                body: bytes | None = None
                 try:
-                    resp = self.client.get_raw(
-                        self.client.le(org_unit, f"/dropbox/folders/{folder_id}/attachments/{at['FileId']}"))
-                    if resp.status_code == 200 and len(resp.content) > 0:
-                        dest.write_bytes(resp.content)
-                        self._maybe_convert_office(dest)
-                except Exception:
-                    continue
+                    if at.get("Href"):
+                        body = self._fetch_linked_file(str(at["Href"]))
+                    elif at.get("FileId") is not None:
+                        resp = self.client.get_raw(
+                            self.client.le(org_unit,
+                                           f"/dropbox/folders/{folder_id}/attachments/{at['FileId']}"))
+                        if resp.status_code == 200 and len(resp.content) > 0:
+                            body = resp.content
+                except Exception as exc:
+                    log.warning("attachment fetch failed (%s): %s", fname, exc)
+                    body = None
+                if body:
+                    dest.write_bytes(body)
+                    self._maybe_convert_office(dest)
+            if not dest.exists() or dest.stat().st_size == 0:
+                # Not a downloadable file (an external link, or a fetch that
+                # failed): keep the entry so the UI can still offer the link.
+                continue
             if dest.exists() and dest.stat().st_size > 0:
                 rel = dest.relative_to(course_dir).as_posix()
                 at["local"] = f"{course_dir.parent.name}/{course_dir.name}/{rel}"
@@ -762,8 +820,19 @@ class SyncEngine:
             # the full rubric: criteria groups, levels, per-cell feedback)
             assessment = f.get("Assessment") or {}
             rubrics = assessment.get("Rubrics") or []
-            attachments = f.get("Attachments") or []
-            attachments_known = "Attachments" in f
+            attachments = list(f.get("Attachments") or [])
+            # D2L also carries "LinkAttachments": quickLinks to course files and
+            # to external pages, which the dropbox UI shows alongside real
+            # attachments. Assignment 03's four files (the brief PDF, the
+            # topology skeleton, the cwnd logger, the lab zip) live ONLY there —
+            # reading Attachments alone reported the folder as having none.
+            for la in (f.get("LinkAttachments") or []):
+                attachments.append({
+                    "LinkId": la.get("LinkId"),
+                    "FileName": la.get("LinkName") or "link",
+                    "Href": la.get("Href"),
+                })
+            attachments_known = "Attachments" in f or "LinkAttachments" in f
             if not attachments:
                 # The folder LIST sometimes comes back without Attachments even
                 # though the folder has them — ECE 4436A's Assignment 03 shows
