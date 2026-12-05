@@ -763,6 +763,22 @@ class SyncEngine:
             assessment = f.get("Assessment") or {}
             rubrics = assessment.get("Rubrics") or []
             attachments = f.get("Attachments") or []
+            attachments_known = "Attachments" in f
+            if not attachments:
+                # The folder LIST sometimes comes back without Attachments even
+                # though the folder has them — ECE 4436A's Assignment 03 shows
+                # four attachments in OWL and none reached us, while eight other
+                # folders in this account synced theirs fine. Ask the folder's
+                # own resource before concluding there are none.
+                try:
+                    detail = self.client.get(
+                        self.client.le(org_unit, f"/dropbox/folders/{f.get('Id')}/"))
+                    if isinstance(detail, dict) and "Attachments" in detail:
+                        attachments = detail.get("Attachments") or []
+                        attachments_known = True
+                except Exception as exc:
+                    log.warning("dropbox folder %s detail fetch failed: %s",
+                                f.get("Id"), exc)
             if attachments:
                 self._download_assignment_attachments(course_id, org_unit, f.get("Id"), f.get("Name"),
                                                       attachments, course_dir)
@@ -778,7 +794,10 @@ class SyncEngine:
                 "category": categories.get(f.get("CategoryId")),
                 "group_category": group_cats.get(f.get("GroupTypeId")),
                 "points": assessment.get("ScoreDenominator"),
-                "attachments_json": json.dumps(attachments) if attachments else None,
+                # [] means "read it, there are none"; None means "could not
+                # read" and upsert_assignment keeps whatever it already has.
+                "attachments_json": (json.dumps(attachments) if attachments
+                                     else ("[]" if attachments_known else None)),
                 "availability_json": json.dumps(availability) if availability else None,
                 # the dropbox folder names its grade item, so a score can link
                 # back to the assignment exactly instead of by title
