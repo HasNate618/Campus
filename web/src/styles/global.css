@@ -2189,6 +2189,16 @@
     }
   }
 
+  /* The action cluster in the assignment header: wraps instead of pushing the
+     title off-screen on a phone (a back link plus two buttons on 390px). */
+  .assign-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
   /* assignments: the list scrolls internally, the viewport never scrolls */
   .assign-card {
     flex: 1;
@@ -3794,10 +3804,25 @@
       overflow: visible;
     }
 
-    .overview-body .announce-scroll,
-    .assign-card .assign-scroll {
+    .overview-body .announce-scroll {
       max-height: none;
       overflow: visible;
+      margin: 0;
+      padding-right: 0;
+    }
+
+    /* The assignments list keeps its OWN scroller on a phone.
+       Flattening it to `overflow: visible` made it a dead end: `.assign-card`
+       is `flex: 1; overflow: hidden` and `.main` is `overflow: hidden` at 100vh,
+       so everything below the fold was clipped AND unreachable — the document
+       cannot scroll either, because its height equals the viewport. Measured on
+       a 390x844 phone: card clientH 641 / scrollH 711, no scrollable ancestor
+       anywhere in the page. */
+    .assign-card .assign-scroll {
+      max-height: none;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
       margin: 0;
       padding-right: 0;
     }

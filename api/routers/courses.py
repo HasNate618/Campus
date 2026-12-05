@@ -149,6 +149,34 @@ def assignment_detail(course_id: int, assignment_id: int):
     return a
 
 
+@router.get("/{course_id}/assignments/{assignment_id}/brief")
+def assignment_brief(course_id: int, assignment_id: int):
+    """The assignment's own brief as a downloadable Markdown file.
+
+    The instructions live in `description`, and most assignments have no
+    attached files at all (ECE 4436A's Assignment 03 and its individual report
+    have none), so "download the assignment" means rendering this rather than
+    serving an attachment that does not exist.
+    """
+    from fastapi import Response
+
+    from api.brief import brief_filename, render_brief
+
+    course = services.get_course(course_id)
+    if not course:
+        raise HTTPException(404, "Course not found")
+    a = services.get_assignment(course_id, assignment_id)
+    if not a:
+        raise HTTPException(404, "Assignment not found")
+    markdown = render_brief(a, course.get("code") or "")
+    filename = brief_filename(a.get("title") or "")
+    return Response(
+        markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/{course_id}/files")
 def files(course_id: int):
     if not services.get_course(course_id):

@@ -119,17 +119,29 @@ export function AssignmentDetailPage() {
             {a.grade.pct != null ? ` · ${a.grade.pct}%` : ''}
           </Link>
         )}
-        {a.url && (
+        <span className="assign-actions">
+          {/* The brief itself: most assignments have no attached files, so this
+              is the only way to keep the instructions. Rendered server-side as
+              Markdown so it opens anywhere. */}
           <a
             className="btn btn-outline btn-sm"
-            style={{ marginLeft: 'auto' }}
-            href={a.url}
-            target="_blank"
-            rel="noreferrer noopener"
+            href={`/api/courses/${cid}/assignments/${aid}/brief`}
+            download
+            title="Download the assignment brief"
           >
-            <ExternalLink size={12} /> Open in Brightspace
+            <Download size={12} /> Brief
           </a>
-        )}
+          {a.url && (
+            <a
+              className="btn btn-outline btn-sm"
+              href={a.url}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              <ExternalLink size={12} /> Open in Brightspace
+            </a>
+          )}
+        </span>
       </div>
       <div className="assign-meta">
         <span className="kv-key">Due</span>
