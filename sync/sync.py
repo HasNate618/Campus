@@ -763,6 +763,148 @@ class SyncEngine:
                 except Exception:
                     pass
 
+    # D2L SubmissionStatus: 0 = not submitted, 1 = submitted, 2 = returned,
+    # 3 = completed. The label is derived from the DATA as well, because a
+    # folder can hold files while the status lags.
+    _SUBMISSION_STATUS = {0: "not submitted", 1: "submitted", 2: "returned", 3: "completed"}
+
+    def _sync_folder_submissions(self, course_id: int, org_unit: int, folder_id: int,
+                                 folder_name: str, course_dir: Path) -> str | None:
+        """Mirror what was handed in, and how it was marked.
+
+        What the API returns is exactly what this account may see: its own
+        submissions, or its group's on a group folder. Folders that forbid the
+        read (403) are recorded as such rather than looking unsubmitted.
+
+        Files land in Assignments/<folder>/Submissions/<submitter>/ so they are
+        never confused with the brief, and the `Submissions/` path segment is
+        the corpus tag the UI and retrieval use to tell one from the other.
+        Returns the JSON to store, or None when the read failed outright (the
+        upsert then keeps whatever it already had).
+        """
+        try:
+            subs = self.client.get(
+                self.client.le(org_unit, f"/dropbox/folders/{folder_id}/submissions/"))
+        except Exception as exc:                      # noqa: BLE001 — one folder must not stop the rest
+            msg = str(exc)
+            if isinstance(exc, D2LError) and "403" in msg:
+                log.info("dropbox folder %s submissions: no access", folder_id)
+                return json.dumps([{"error": "no access"}])
+            log.warning("dropbox folder %s submissions failed: %s", folder_id, msg[:80])
+            return None
+        if isinstance(subs, dict):
+            subs = [subs]
+        if not isinstance(subs, list):
+            return None
+
+        records: list = []
+        for s in subs:
+            entity = s.get("Entity") or {}
+            feedback = s.get("Feedback") or {}
+            files: list = []
+            for attempt in (s.get("Submissions") or []):
+                by = (attempt.get("SubmittedBy") or {})
+                submitter = by.get("DisplayName") or by.get("Identifier") or entity.get("DisplayName") or "unknown"
+                for f in (attempt.get("Files") or []):
+                    entry = {
+                        "FileName": f.get("FileName") or f"file-{f.get('FileId')}",
+                        "Size": f.get("Size"),
+                        "submitted_by": submitter,
+                        "submitted_at": attempt.get("SubmissionDate"),
+                        "submission_id": attempt.get("Id"),
+                        "FileId": f.get("FileId"),
+                    }
+                    local = self._save_submission_file(
+                        course_id, org_unit, folder_id, folder_name, course_dir,
+                        attempt.get("Id"), f.get("FileId"), submitter, entry["FileName"])
+                    if local:
+                        entry["local"] = local
+                    files.append(entry)
+
+            fb_files: list = []
+            for f in (feedback.get("Files") or []):
+                entry = {
+                    "FileName": f.get("FileName") or f"feedback-{f.get('FileId')}",
+                    "Size": f.get("Size"),
+                    "submitted_by": "feedback",
+                    "FileId": f.get("FileId"),
+                }
+                local = self._save_submission_file(
+                    course_id, org_unit, folder_id, folder_name, course_dir,
+                    None, f.get("FileId"), "feedback", entry["FileName"])
+                if local:
+                    entry["local"] = local
+                fb_files.append(entry)
+
+            status = s.get("Status")
+            if feedback.get("Score") is not None:
+                label = "graded"
+            elif files:
+                label = "submitted"
+            else:
+                label = self._SUBMISSION_STATUS.get(status, "unknown")
+            records.append({
+                "entity": entity.get("DisplayName") or entity.get("Name") or "",
+                "entity_kind": (entity.get("EntityType") or "").lower(),
+                "status": status,
+                "status_label": label,
+                "score": feedback.get("Score"),
+                "completed_at": s.get("CompletionDate"),
+                "submitted_at": max((f.get("submitted_at") or "" for f in files), default="") or None,
+                "files": files,
+                "feedback_files": fb_files,
+                "feedback_text": ((feedback.get("Feedback") or {}).get("Text") or "").strip() or None,
+                "rubric": feedback.get("RubricAssessments") or [],
+            })
+        return json.dumps(records)
+
+    def _save_submission_file(self, course_id: int, org_unit: int, folder_id: int,
+                              folder_name: str, course_dir: Path, submission_id,
+                              file_id, submitter: str, filename: str) -> str | None:
+        """Download one submission file; returns its corpus-relative path."""
+        if file_id is None:
+            return None
+        base = course_dir / "Assignments" / _safe_name(folder_name) / "Submissions" \
+            / _safe_name(submitter or "unknown")
+        dest = base / _safe_name(filename)
+        if not (dest.exists() and dest.stat().st_size > 0):
+            if submission_id is None:
+                return None           # feedback files need their own endpoint
+            try:
+                resp = self.client.get_raw(self.client.le(
+                    org_unit,
+                    f"/dropbox/folders/{folder_id}/submissions/{submission_id}/files/{file_id}"))
+                if resp.status_code != 200 or not resp.content:
+                    return None
+                base.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(resp.content)
+                self._maybe_convert_office(dest)
+            except Exception as exc:
+                log.warning("submission file fetch failed (%s): %s", filename, exc)
+                return None
+        if not dest.exists() or dest.stat().st_size == 0:
+            return None
+        rel = dest.relative_to(course_dir).as_posix()
+        local = f"{course_dir.parent.name}/{course_dir.name}/{rel}"
+        try:
+            sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+            file_id_db, is_new, changed = self.db.upsert_file(
+                course_id, local, "assignment", "brightspace",
+                sha, dest.stat().st_size)
+            if is_new:
+                self.stats["files_new"] += 1
+                self.deltas.append({"kind": "file_new", "path": local,
+                                    "course_id": course_id, "title": filename,
+                                    "file_id": file_id_db, "node_id": None})
+            elif changed:
+                self.stats["files_changed"] += 1
+                self.deltas.append({"kind": "file_changed", "path": local,
+                                    "course_id": course_id, "title": filename,
+                                    "file_id": file_id_db, "node_id": None})
+        except Exception:
+            pass
+        return local
+
     def sync_dropbox(self, course_id: int, org_unit: int) -> None:
         course = self.db.conn.execute(
             "SELECT term, code FROM courses WHERE id=?", (course_id,)).fetchone()
@@ -851,6 +993,8 @@ class SyncEngine:
             if attachments:
                 self._download_assignment_attachments(course_id, org_unit, f.get("Id"), f.get("Name"),
                                                       attachments, course_dir)
+            submissions_json = self._sync_folder_submissions(
+                course_id, org_unit, f.get("Id"), f.get("Name") or "Assignment", course_dir)
             availability = f.get("Availability") or None
             self.db.upsert_assignment(course_id, {
                 "title": f.get("Name", "Assignment"),
@@ -867,6 +1011,7 @@ class SyncEngine:
                 # read" and upsert_assignment keeps whatever it already has.
                 "attachments_json": (json.dumps(attachments) if attachments
                                      else ("[]" if attachments_known else None)),
+                "submissions_json": submissions_json,
                 "availability_json": json.dumps(availability) if availability else None,
                 # the dropbox folder names its grade item, so a score can link
                 # back to the assignment exactly instead of by title

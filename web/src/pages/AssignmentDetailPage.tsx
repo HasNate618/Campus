@@ -5,8 +5,8 @@ import { api } from '@/api/client'
 import { useZoneKeys } from '@/lib/keynav'
 import { useChat } from '@/chat/ChatContext'
 import { sanitizeHtml } from '@/lib/sanitize'
-import { fmtDue, isPast } from '@/lib/format'
-import type { Assignment, Rubric, RubricCell } from '@/types'
+import { fmtDateTimeInZone, fmtDue, isPast } from '@/lib/format'
+import type { Assignment, Rubric, RubricCell, SubmissionFile } from '@/types'
 
 function cellText(c?: RubricCell): string {
   const t = c?.Description?.Text || c?.Feedback?.Text || ''
@@ -51,7 +51,49 @@ function RubricView({ rubrics }: { rubrics: Rubric[] }) {
   )
 }
 
+/** Open in the browser viewer, and a separate control that SAVES it. */
+function AssetChip({ file }: { file: SubmissionFile }) {
+  if (!file.local) {
+    return (
+      <span className="chip">
+        <Paperclip size={11} style={{ verticalAlign: -2 }} /> {file.FileName}
+      </span>
+    )
+  }
+  const href = `/api/assets/${encodeURI(file.local)}`
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+      <a
+        className="chip"
+        href={href}
+        target="_blank"
+        rel="noreferrer noopener"
+        style={{ textDecoration: 'none', color: 'inherit' }}
+        title={file.submitted_by ? `Submitted by ${file.submitted_by}` : file.FileName}
+      >
+        <Paperclip size={11} style={{ verticalAlign: -2 }} /> {file.FileName}
+      </a>
+      <a
+        className="icon-btn"
+        href={href}
+        download={file.FileName}
+        title={`Download ${file.FileName}`}
+        aria-label={`Download ${file.FileName}`}
+      >
+        <Download size={12} />
+      </a>
+    </span>
+  )
+}
+
 function statusChip(a: Assignment): { cls: string; label: string } {
+  // What was actually handed in beats what the row says. `status` is user/agent
+  // state that the sync never sets, so a graded, submitted assignment was
+  // labelled "overdue" the moment its due date passed.
+  const submitted = a.submissions?.find(
+    (s) => !s.error && ['graded', 'submitted', 'completed'].includes(s.status_label || ''),
+  )
+  if (submitted?.status_label) return { cls: 'chip green', label: submitted.status_label }
   if (a.status === 'submitted' || a.status === 'graded') return { cls: 'chip green', label: a.status }
   if (a.status === 'extended') return { cls: 'chip amber', label: a.status }
   if (isPast(a.due_at)) return { cls: 'chip red', label: 'overdue' }
@@ -66,6 +108,14 @@ export function AssignmentDetailPage() {
   const { publishView } = useChat()
   const [a, setA] = useState<Assignment | null>(null)
   const [loading, setLoading] = useState(true)
+  // submission timestamps are UTC from the LMS; show them in the configured zone
+  const [zone, setZone] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    api
+      .syncStatus()
+      .then((s) => setZone(s.auto_sync?.timezone ?? undefined))
+      .catch(() => {})
+  }, [])
 
   // h exits an opened assignment back to the list.
   useZoneKeys('course', (key) => {
@@ -215,6 +265,68 @@ export function AssignmentDetailPage() {
                 </span>
               )
             )}
+          </div>
+        </>
+      ) : null}
+      {a.submissions?.length ? (
+        <>
+          <p className="rubric-name">Submission</p>
+          <div className="submissions">
+            {a.submissions.map((sub, i) => (
+              <div key={i} className="submission">
+                {sub.error ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    Brightspace won't let this account read the submissions on this
+                    folder ({sub.error}).
+                  </p>
+                ) : (
+                  <>
+                    <div className="sub-head">
+                      <span className="chip">
+                        {sub.entity_kind === 'group' ? sub.entity : 'You'}
+                      </span>
+                      {sub.status_label && (
+                        <span
+                          className={`chip${
+                            sub.status_label === 'graded'
+                              ? ' green'
+                              : sub.status_label === 'submitted' || sub.status_label === 'completed'
+                                ? ''
+                                : ' amber'
+                          }`}
+                        >
+                          {sub.status_label}
+                        </span>
+                      )}
+                      {sub.score != null && (
+                        <span className="chip">
+                          {sub.score}
+                          {a.points != null ? ` / ${a.points}` : ''}
+                        </span>
+                      )}
+                      {sub.submitted_at && (
+                        <span className="kv-value muted">
+                          submitted {fmtDateTimeInZone(sub.submitted_at, zone)}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                      {sub.files?.length ? (
+                        sub.files.map((f) => <AssetChip key={f.FileId} file={f} />)
+                      ) : (
+                        <span className="muted">No files handed in.</span>
+                      )}
+                      {sub.feedback_files?.map((f) => <AssetChip key={`fb-${f.FileId}`} file={f} />)}
+                    </div>
+                    {sub.feedback_text && (
+                      <p className="muted" style={{ margin: '6px 0 0' }}>
+                        {sub.feedback_text}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            ))}
           </div>
         </>
       ) : null}

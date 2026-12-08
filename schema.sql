@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS assignments (
     group_category TEXT,                                 -- group category name (Project)
     points      REAL,                                    -- Assessment.ScoreDenominator (max points)
     attachments_json TEXT,                               -- [{FileId, FileName, Size}]
+    submissions_json TEXT,                               -- your/group submission + feedback
     availability_json TEXT,                              -- {StartDate, EndDate}
     notes       TEXT,                                    -- AI/user annotations (extensions etc)
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),

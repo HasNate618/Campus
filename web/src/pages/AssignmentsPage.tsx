@@ -7,6 +7,13 @@ import { fmtDue, isPast } from '@/lib/format'
 import type { Assignment } from '@/types'
 
 function statusChip(a: Assignment): { cls: string; label: string } {
+  // The LMS mirror of what was handed in beats the row's own `status`, which
+  // the sync never sets — otherwise every graded assignment in the list reads
+  // "overdue" as soon as its due date passes.
+  const submitted = a.submissions?.find(
+    (s) => !s.error && ['graded', 'submitted', 'completed'].includes(s.status_label || ''),
+  )
+  if (submitted?.status_label) return { cls: 'chip green', label: submitted.status_label }
   if (a.status === 'submitted' || a.status === 'graded') return { cls: 'chip green', label: a.status }
   if (a.status === 'extended') return { cls: 'chip amber', label: a.status }
   if (a.closed) return { cls: 'chip', label: 'Closed' }

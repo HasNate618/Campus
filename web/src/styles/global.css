@@ -2189,6 +2189,33 @@
     }
   }
 
+  /* What you handed in, and how it was marked. Read-only mirror of the LMS
+     dropbox — never mixed with the brief's attachments above. */
+  .submissions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .submission {
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+
+  .sub-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .submission .muted {
+    color: hsl(var(--muted-foreground));
+    font-size: 12px;
+  }
+
   /* The action cluster in the assignment header: wraps instead of pushing the
      title off-screen on a phone (a back link plus two buttons on 390px). */
   .assign-actions {

@@ -86,6 +86,10 @@ class DB:
         if "brightspace_grade_item_id" not in acols:
             self.conn.execute(
                 "ALTER TABLE assignments ADD COLUMN brightspace_grade_item_id INTEGER")
+        # what was handed in and how it was marked: a read-only mirror of the
+        # dropbox submissions endpoint, refreshed on every sync
+        if "submissions_json" not in acols:
+            self.conn.execute("ALTER TABLE assignments ADD COLUMN submissions_json TEXT")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS chat_attachments (
                 id TEXT PRIMARY KEY,
@@ -301,7 +305,8 @@ class DB:
     def upsert_assignment(self, course_id: int, a: dict) -> tuple[int, bool]:
         """a keys: title, description, due_at, weight, brightspace_folder_id, url,
         rubrics_json, category, group_category, points, attachments_json,
-        availability_json, brightspace_grade_item_id. Returns (id, is_new).
+        submissions_json, availability_json, brightspace_grade_item_id.
+        Returns (id, is_new).
         Never clobbers user notes."""
         existing = self.conn.execute(
             "SELECT id FROM assignments WHERE course_id=? AND brightspace_folder_id=?",
@@ -334,6 +339,7 @@ class DB:
                    due_at=COALESCE(?, due_at), weight=COALESCE(?, weight),
                    url=?, rubrics_json=?, category=?, group_category=?, points=?,
                    attachments_json=COALESCE(?, attachments_json),
+                   submissions_json=COALESCE(?, submissions_json),
                    availability_json=?,
                    brightspace_folder_id=COALESCE(?, brightspace_folder_id),
                    brightspace_grade_item_id=COALESCE(?, brightspace_grade_item_id),
@@ -341,6 +347,7 @@ class DB:
                 (a["title"], a.get("description"), a.get("due_at"), a.get("weight"),
                  a.get("url"), a.get("rubrics_json"), a.get("category"),
                  a.get("group_category"), a.get("points"), a.get("attachments_json"),
+                 a.get("submissions_json"),
                  a.get("availability_json"), a.get("brightspace_folder_id"),
                  a.get("brightspace_grade_item_id"),
                  existing["id"]),
@@ -350,14 +357,14 @@ class DB:
         cur = self.conn.execute(
             """INSERT INTO assignments (course_id, title, description, due_at, weight,
                source, brightspace_folder_id, url, rubrics_json, category,
-               group_category, points, attachments_json, availability_json,
-               brightspace_grade_item_id)
-               VALUES (?,?,?,?,?,'brightspace',?,?,?,?,?,?,?,?,?)""",
+               group_category, points, attachments_json, submissions_json,
+               availability_json, brightspace_grade_item_id)
+               VALUES (?,?,?,?,?,'brightspace',?,?,?,?,?,?,?,?,?,?)""",
             (course_id, a["title"], a.get("description"), a.get("due_at"),
              a.get("weight"), a["brightspace_folder_id"], a.get("url"),
              a.get("rubrics_json"), a.get("category"), a.get("group_category"),
-             a.get("points"), a.get("attachments_json"), a.get("availability_json"),
-             a.get("brightspace_grade_item_id")),
+             a.get("points"), a.get("attachments_json"), a.get("submissions_json"),
+             a.get("availability_json"), a.get("brightspace_grade_item_id")),
         )
         self.conn.commit()
         return cur.lastrowid or 0, True

@@ -341,7 +341,8 @@ def get_converted_pdf_path(file_id: int) -> Path | None:
 # ── assignments / announcements ─────────────────────────────────────────
 def _parse_assignment(r: dict) -> dict:
     for col, key in (("rubrics_json", "rubrics"), ("attachments_json", "attachments"),
-                     ("availability_json", "availability")):
+                     ("availability_json", "availability"),
+                     ("submissions_json", "submissions")):
         j = r.get(col)
         r[key] = _loads(j, None) if j else None
         r.pop(col, None)

@@ -57,8 +57,37 @@ export interface Assignment {
   /** Score from the LMS gradebook, joined via the dropbox folder's GradeItemId. */
   grade?: AssignmentGrade | null
   attachments?: { FileId: number; FileName: string; Size: number; local?: string }[] | null
+  /** What was handed in on this folder (yours, or your group's) plus marking.
+   *  Read-only mirror of the LMS dropbox; `error` means the folder forbade the read. */
+  submissions?: SubmissionRecord[] | null
   availability?: { StartDate?: string; EndDate?: string } | null
   notes?: string | null
+}
+
+/** One file handed in: `local` is the corpus path once it is downloaded. */
+export interface SubmissionFile {
+  FileId: number
+  FileName: string
+  Size?: number | null
+  local?: string
+  submitted_by?: string
+  submitted_at?: string | null
+}
+
+export interface SubmissionRecord {
+  /** Set instead of the rest when the LMS refused the read (e.g. "no access"). */
+  error?: string
+  entity?: string
+  entity_kind?: string
+  status?: number
+  status_label?: string
+  score?: number | null
+  completed_at?: string | null
+  submitted_at?: string | null
+  files?: SubmissionFile[]
+  feedback_files?: SubmissionFile[]
+  feedback_text?: string | null
+  rubric?: unknown[]
 }
 
 export interface AssignmentGrade {

@@ -375,6 +375,26 @@ def _lexical_hits(db, course_id: int | None, query: str, limit: int = 8
     return phrase_ids, term_ids
 
 
+# Your own submitted work now lives in the corpus (Assignments/<folder>/
+# Submissions/...). It is real content and worth finding, but at equal
+# relevance the course's own material should answer a question about the
+# material — not the report you wrote about it.
+SUBMISSION_REF = "/Submissions/"
+SUBMISSION_PENALTY = 0.9
+
+
+def _demote_submissions(ranked: list, top_k: int) -> list:
+    """Nudge submission chunks below course material of equal relevance."""
+    if not any(SUBMISSION_REF in (r["ref"] or "") for _, r in ranked):
+        return ranked[:top_k]
+    out = sorted(
+        ((s * SUBMISSION_PENALTY if SUBMISSION_REF in (r["ref"] or "") else s, r)
+         for s, r in ranked),
+        key=lambda t: t[0], reverse=True,
+    )
+    return out[:top_k]
+
+
 def _snippet_ex(text: str, query: str, width: int = 240) -> tuple[str, int, int]:
     """(snippet, match_at, match_abs): match_at is the char offset of the
     query match inside the snippet, match_abs the offset in the full chunk
@@ -513,7 +533,7 @@ def search(cfg, db, query: str, course_id: int | None = None,
             ranked = ranked[:top_k]
     return [
         _hit(r, query, round(score, 4))
-        for score, r in ranked
+        for score, r in _demote_submissions(ranked, top_k)
     ]
 
 
@@ -529,9 +549,10 @@ def _lexical_rank(db, q, query: str, course_id: int | None, top_k: int,
     phrase_ids, term_ids = _lexical_hits(db, course_id, query)
     if phrase_boost and phrase_ids:
         hits = [r for r in q if r["id"] in phrase_ids]
+        ranked_hits = _demote_submissions([(1.0, r) for r in hits], top_k)
         return [
-            _hit(r, query, 1.0)
-            for r in hits[:top_k]
+            _hit(r, query, round(score, 4))
+            for score, r in ranked_hits
         ]
     terms = [t for t in re.split(r"\s+", query) if len(t) >= 3][:6]
     if not terms:
@@ -545,7 +566,7 @@ def _lexical_rank(db, q, query: str, course_id: int | None, top_k: int,
     ranked_terms.sort(key=lambda x: -x[0])
     return [
         _hit(r, query, round(score, 4))
-        for score, r in ranked_terms[:top_k]
+        for score, r in _demote_submissions(ranked_terms, top_k)
     ]
 
 
