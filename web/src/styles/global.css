@@ -2972,6 +2972,10 @@
     margin: 0 10px;
     border-radius: var(--radius-ctl);
     transition: background 120ms ease;
+    /* rename/delete are an absolutely-positioned overlay: they must not take
+       layout width from the title, which used to ellipsize even while they
+       were invisible */
+    position: relative;
   }
 
   .session-item:hover {
@@ -2996,6 +3000,7 @@
     cursor: pointer;
     min-width: 0;
     text-align: left;
+    transition: padding-right 120ms ease;
   }
 
   .session-item:hover .session-btn,
@@ -3015,25 +3020,45 @@
     font-size: 11px;
     color: var(--text-3);
     flex-shrink: 0;
+    transition: opacity 100ms ease;
+  }
+
+  /* the timestamp yields its corner to the action buttons */
+  .session-item:hover .session-time {
+    opacity: 0;
   }
 
   .session-delete {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
     opacity: 0;
-    flex-shrink: 0;
-    margin-right: 4px;
+    pointer-events: none;
+    transition: opacity 100ms ease;
   }
 
   .session-rename-btn {
+    position: absolute;
+    right: 26px;
+    top: 50%;
+    transform: translateY(-50%);
     opacity: 0;
-    flex-shrink: 0;
-    margin-right: 2px;
+    pointer-events: none;
+    transition: opacity 100ms ease;
+  }
+
+  /* hover reserves the corner so the buttons never cover the title */
+  .session-item:hover .session-btn {
+    padding-right: 52px;
   }
 
   .session-item:hover .session-delete,
-  .session-delete:focus-visible,
   .session-item:hover .session-rename-btn,
+  .session-delete:focus-visible,
   .session-rename-btn:focus-visible {
     opacity: 1;
+    pointer-events: auto;
   }
 
   .session-rename {
@@ -3047,6 +3072,43 @@
     border-radius: 6px;
     padding: 2px 6px;
     outline: none;
+  }
+
+  /* progressive chat list: the button is also the infinite-scroll sentinel */
+  .sidebar-show-more-wrap {
+    padding: 2px 10px 8px;
+  }
+
+  .sidebar-show-more {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-3);
+    background: none;
+    border: 1px dashed var(--glass-border);
+    border-radius: var(--radius-ctl);
+    padding: 6px 9px;
+    cursor: pointer;
+    transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+  }
+
+  .sidebar-show-more:hover {
+    color: var(--text-1);
+    border-color: var(--violet-border);
+    background: var(--glass-bg-strong);
+  }
+
+  .sidebar-show-more-count {
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  .sidebar.collapsed .sidebar-show-more-wrap {
+    display: none;
   }
 
   .sidebar.collapsed .session-btn,

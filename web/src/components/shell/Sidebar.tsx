@@ -94,9 +94,35 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 		});
 	};
 
-	const recentChats = [...sessions]
-		.sort((a, b) => b.updatedAt - a.updatedAt)
-		.slice(0, 5);
+	// All sessions newest-first, revealed a page at a time: the sidebar list
+	// grows as you scroll instead of silently hiding everything past the fifth.
+	const CHATS_PAGE = 8;
+	const [chatLimit, setChatLimit] = useState(CHATS_PAGE);
+	const sortedChats = useMemo(
+		() => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt),
+		[sessions],
+	);
+	const recentChats = sortedChats.slice(0, chatLimit);
+	const hasMoreChats = sortedChats.length > recentChats.length;
+	const moreRef = useRef<HTMLDivElement | null>(null);
+
+	// Infinite scroll: the sentinel below the list reveals the next page as it
+	// enters the sidebar viewport. All sessions are already in memory, so this
+	// is progressive rendering rather than paging.
+	useEffect(() => {
+		const el = moreRef.current;
+		if (!el || !hasMoreChats || collapsed) return;
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((e) => e.isIntersecting)) {
+					setChatLimit((n) => n + CHATS_PAGE);
+				}
+			},
+			{ rootMargin: "160px" },
+		);
+		io.observe(el);
+		return () => io.disconnect();
+	}, [hasMoreChats, collapsed, chatLimit]);
 
 	const courseById = new Map(courses.map((c) => [c.id, c]));
 
@@ -110,10 +136,10 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 			courseId?: number;
 		}[] = [];
 		for (const n of NAV) r.push({ kind: "nav", to: n.to });
-		for (const s of recentChats)
-			r.push({ kind: "chat", sessionId: s.id, courseId: s.courseId });
 		for (const c of courses)
 			r.push({ kind: "course", courseId: c.id, to: `/courses/${c.id}` });
+		for (const s of recentChats)
+			r.push({ kind: "chat", sessionId: s.id, courseId: s.courseId });
 		return r;
 	}, [recentChats, courses]);
 
@@ -222,6 +248,39 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 					))}
 				</nav>
 
+				<p className="section-label">Courses</p>
+				<div className="sidebar-list">
+					{courses.map((c, i) => (
+						<NavLink
+							key={c.id}
+							to={`/courses/${c.id}`}
+							onClick={(e) => {
+								e.preventDefault();
+								activateCourse(c.id);
+							}}
+							ref={cursor.setRef(i + NAV.length)}
+							onMouseEnter={(e) => showTip(e, `${c.code} — ${c.name}`)}
+							onMouseLeave={hideTip}
+							className={({ isActive }) =>
+								`nav-item${isActive ? " active" : ""}${cursor.cursor === i + NAV.length ? " kbd-cursor" : ""}`
+							}
+							style={{
+								borderLeft: `3px solid ${courseColor(c)}`,
+								background: `linear-gradient(135deg, ${courseColor(c)}18 0%, transparent 60%)`,
+							}}
+						>
+							<span
+								className="dot course-dot-collapsed"
+								style={{
+									background: courseColor(c),
+									boxShadow: `0 0 8px ${courseColor(c)}66`,
+								}}
+							/>
+							<span className="side-label">{c.code}</span>
+						</NavLink>
+					))}
+				</div>
+
 				{recentChats.length > 0 && (
 					<>
 						<p className="section-label">Recent Chats</p>
@@ -232,9 +291,9 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 								return (
 									<div
 										key={s.id}
-										ref={cursor.setRef(i + NAV.length)}
+										ref={cursor.setRef(i + NAV.length + courses.length)}
 										data-navrow
-										className={`session-item${active ? " active" : ""}${cursor.cursor === i + NAV.length ? " kbd-cursor" : ""}`}
+										className={`session-item${active ? " active" : ""}${cursor.cursor === i + NAV.length + courses.length ? " kbd-cursor" : ""}`}
 										style={
 											c
 												? {
@@ -319,41 +378,21 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 								);
 							})}
 						</div>
+						{hasMoreChats && (
+							<div ref={moreRef} className="sidebar-show-more-wrap">
+								<button
+									className="sidebar-show-more"
+									onClick={() => setChatLimit((n) => n + CHATS_PAGE)}
+								>
+									Show more chats
+									<span className="sidebar-show-more-count">
+										{sortedChats.length - recentChats.length} older
+									</span>
+								</button>
+							</div>
+						)}
 					</>
 				)}
-
-				<p className="section-label">Courses</p>
-				<div className="sidebar-list">
-					{courses.map((c, i) => (
-						<NavLink
-							key={c.id}
-							to={`/courses/${c.id}`}
-							onClick={(e) => {
-								e.preventDefault();
-								activateCourse(c.id);
-							}}
-							ref={cursor.setRef(i + NAV.length + recentChats.length)}
-							onMouseEnter={(e) => showTip(e, `${c.code} — ${c.name}`)}
-							onMouseLeave={hideTip}
-							className={({ isActive }) =>
-								`nav-item${isActive ? " active" : ""}${cursor.cursor === i + NAV.length + recentChats.length ? " kbd-cursor" : ""}`
-							}
-							style={{
-								borderLeft: `3px solid ${courseColor(c)}`,
-								background: `linear-gradient(135deg, ${courseColor(c)}18 0%, transparent 60%)`,
-							}}
-						>
-							<span
-								className="dot course-dot-collapsed"
-								style={{
-									background: courseColor(c),
-									boxShadow: `0 0 8px ${courseColor(c)}66`,
-								}}
-							/>
-							<span className="side-label">{c.code}</span>
-						</NavLink>
-					))}
-				</div>
 			</div>
 
 			<div className="sidebar-footer">
