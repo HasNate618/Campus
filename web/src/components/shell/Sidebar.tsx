@@ -94,35 +94,31 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 		});
 	};
 
-	// All sessions newest-first, revealed a page at a time: the sidebar list
-	// grows as you scroll instead of silently hiding everything past the fifth.
-	const CHATS_PAGE = 8;
-	const [chatLimit, setChatLimit] = useState(CHATS_PAGE);
+	// Chats stay a short, bounded list: five to start, more on demand. The
+	// sidebar had become one long chat column that pushed the courses out of
+	// view, so the list now scrolls inside its own capped box and only grows
+	// when you actually reach the end of it.
+	const CHATS_INITIAL = 5;
+	const CHATS_GROW = 10;
+	const [chatLimit, setChatLimit] = useState(CHATS_INITIAL);
 	const sortedChats = useMemo(
 		() => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt),
 		[sessions],
 	);
 	const recentChats = sortedChats.slice(0, chatLimit);
 	const hasMoreChats = sortedChats.length > recentChats.length;
-	const moreRef = useRef<HTMLDivElement | null>(null);
+	const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
-	// Infinite scroll: the sentinel below the list reveals the next page as it
-	// enters the sidebar viewport. All sessions are already in memory, so this
-	// is progressive rendering rather than paging.
-	useEffect(() => {
-		const el = moreRef.current;
-		if (!el || !hasMoreChats || collapsed) return;
-		const io = new IntersectionObserver(
-			(entries) => {
-				if (entries.some((e) => e.isIntersecting)) {
-					setChatLimit((n) => n + CHATS_PAGE);
-				}
-			},
-			{ rootMargin: "160px" },
-		);
-		io.observe(el);
-		return () => io.disconnect();
-	}, [hasMoreChats, collapsed, chatLimit]);
+	// Grow only on a real scroll to the end of the chat box. An
+	// IntersectionObserver fired on mount here and dumped a second page
+	// immediately, which is what made the sidebar look bloated.
+	const onChatsScroll = () => {
+		const el = chatScrollRef.current;
+		if (!el || !hasMoreChats) return;
+		if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) {
+			setChatLimit((n) => n + CHATS_GROW);
+		}
+	};
 
 	const courseById = new Map(courses.map((c) => [c.id, c]));
 
@@ -284,7 +280,11 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 				{recentChats.length > 0 && (
 					<>
 						<p className="section-label">Recent Chats</p>
-						<div className="sidebar-list">
+						<div
+							className="sidebar-list sidebar-chats"
+							ref={chatScrollRef}
+							onScroll={onChatsScroll}
+						>
 							{recentChats.map((s, i) => {
 								const c = courseById.get(s.courseId);
 								const active = activeFor(s.courseId)?.id === s.id;
@@ -294,14 +294,6 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 										ref={cursor.setRef(i + NAV.length + courses.length)}
 										data-navrow
 										className={`session-item${active ? " active" : ""}${cursor.cursor === i + NAV.length + courses.length ? " kbd-cursor" : ""}`}
-										style={
-											c
-												? {
-														borderLeft: `3px solid ${courseColor(c)}`,
-														background: `linear-gradient(135deg, ${courseColor(c)}14 0%, transparent 65%)`,
-													}
-												: undefined
-										}
 									>
 										<button
 											className="session-btn"
@@ -315,10 +307,12 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 											}}
 										>
 											<span
-												className="dot course-dot-collapsed"
+												className="dot course-dot"
 												style={{
+													// a small colour dot carries the course identity; the
+													// full-height stripe and glow made the chat column
+													// read as a rainbow of blocks
 													background: c ? courseColor(c) : "var(--violet)",
-													boxShadow: `0 0 8px ${c ? courseColor(c) : "#8b5cf6"}66`,
 												}}
 											/>
 											{renamingId === s.id ? (
@@ -379,10 +373,10 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 							})}
 						</div>
 						{hasMoreChats && (
-							<div ref={moreRef} className="sidebar-show-more-wrap">
+							<div className="sidebar-show-more-wrap">
 								<button
 									className="sidebar-show-more"
-									onClick={() => setChatLimit((n) => n + CHATS_PAGE)}
+									onClick={() => setChatLimit((n) => n + CHATS_GROW)}
 								>
 									Show more chats
 									<span className="sidebar-show-more-count">
