@@ -3091,7 +3091,7 @@
     width: 100%;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: center;
     gap: 8px;
     font: inherit;
     font-size: 12px;
@@ -3108,11 +3108,6 @@
     color: var(--text-1);
     border-color: var(--violet-border);
     background: var(--glass-bg-strong);
-  }
-
-  .sidebar-show-more-count {
-    font-size: 11px;
-    color: var(--text-3);
   }
 
   .sidebar.collapsed .sidebar-show-more-wrap {

@@ -94,9 +94,8 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 		});
 	};
 
-	// Five most recent chats, more on demand.
-	const CHATS_INITIAL = 5;
-	const CHATS_GROW = 10;
+	// Eight most recent chats, then everything at once.
+	const CHATS_INITIAL = 8;
 	const [chatLimit, setChatLimit] = useState(CHATS_INITIAL);
 	const sortedChats = useMemo(
 		() => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt),
@@ -363,12 +362,9 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 							<div className="sidebar-show-more-wrap">
 								<button
 									className="sidebar-show-more"
-									onClick={() => setChatLimit((n) => n + CHATS_GROW)}
+									onClick={() => setChatLimit(sortedChats.length)}
 								>
-									Show more chats
-									<span className="sidebar-show-more-count">
-										{sortedChats.length - recentChats.length} older
-									</span>
+									Show all chats
 								</button>
 							</div>
 						)}
