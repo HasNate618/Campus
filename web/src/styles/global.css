@@ -2966,22 +2966,6 @@
     background: var(--glass-bg-strong);
   }
 
-  /* Bounded chat box: the list keeps its own scrollbar so nav and all courses
-     stay put instead of being pushed off-screen by chat history. */
-  .sidebar-chats {
-    max-height: 30vh;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-  }
-
-  /* chat rows: a small course-coloured dot, no stripe and no glow */
-  .course-dot {
-    width: 7px;
-    height: 7px;
-    opacity: 0.9;
-  }
-
   .session-item {
     display: flex;
     align-items: center;
@@ -3007,11 +2991,11 @@
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 5px 2px 5px 8px;
+    padding: 7px 2px 7px 8px;
     border: none;
     background: none;
     font: inherit;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--text-2);
     cursor: pointer;
     min-width: 0;
