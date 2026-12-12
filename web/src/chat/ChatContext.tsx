@@ -22,7 +22,7 @@ import {
 	unionNodes,
 } from "@/lib/chatMerge";
 import { pathFor, rootBranches, tipOf } from "@/lib/chatTree";
-import { buildHistory, historyNodes, type WireMessage } from "@/lib/chatHistory";
+import { budgetForModel, buildHistory, historyNodes, type WireMessage } from "@/lib/chatHistory";
 
 /** Re-exported for the view, which imports it alongside the context. */
 export { pathFor } from "@/lib/chatTree";
@@ -1882,8 +1882,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			// Everything the model needs to remember about earlier turns: the tool
 			// calls AND their results, oldest results masked only when the payload
 			// would blow the budget (see lib/chatHistory).
+			const turnModel = resolveTurnModel(session, modelRef.current, modelsRef.current);
 			const history: WireMessage[] = buildHistory(
 				historyNodes(pathFor(session), session.nodes),
+				{ budgetChars: budgetForModel(turnModel ? contexts[turnModel] : undefined) },
 			);
 
 			const userNodeId = makeUuid();
@@ -1979,6 +1981,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			const cutAt = path.findIndex((n) => n.id === parentId);
 			const history: WireMessage[] = buildHistory(
 				historyNodes(cutAt >= 0 ? path.slice(0, cutAt) : path, session.nodes),
+				{
+					budgetChars: budgetForModel(
+						contexts[
+							resolveTurnModel(session, modelRef.current, modelsRef.current) ?? ""
+						],
+					),
+				},
 			);
 			busyRef.current = true;
 			setBusy(true);

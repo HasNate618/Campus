@@ -9,7 +9,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildHistory, historyNodes, type HistoryNode } from "./chatHistory.ts";
+import {
+	budgetForModel,
+	buildHistory,
+	DEFAULT_BUDGET_CHARS,
+	historyNodes,
+	type HistoryNode,
+} from "./chatHistory.ts";
 
 const node = (n: Partial<HistoryNode> & { id: string; role: string }): HistoryNode => ({
 	parentId: null,
@@ -157,4 +163,44 @@ test("tool nodes are picked up even though they are off the ancestor path", () =
 	assert.deepEqual(wire.map((m) => m.role), ["user", "assistant", "tool", "assistant", "user", "assistant"]);
 	assert.equal(wire[2].content, "alpha");
 	assert.equal(wire[2].tool_call_id, wire[1].tool_calls?.[0].id);
+});
+
+test("the keep-recent floor cannot hold the budget hostage", () => {
+	// Real case: 16 newest results were 1.17M chars between them, so an
+	// exemption that ignored their size never masked anything and the payload
+	// stayed at ~300k tokens however small the budget was.
+	const nodes: HistoryNode[] = [];
+	for (let i = 0; i < 20; i++) {
+		nodes.push(node({ id: `u${i}`, role: "user", content: `q${i}` }));
+		nodes.push(node({ id: `a${i}`, role: "assistant", parentId: `u${i}`, content: "" }));
+		nodes.push(
+			node({
+				id: `t${i}`,
+				role: "tool",
+				parentId: `a${i}`,
+				tool: "content_read_file",
+				args: { path: `big${i}.md` },
+				result: "z".repeat(100_000),
+			}),
+		);
+	}
+	const wire = buildHistory(nodes, { budgetChars: 250_000, keepRecentToolResults: 16 });
+	const tools = wire.filter((m) => m.role === "tool");
+	const total = tools.reduce((n, m) => n + m.content.length, 0);
+	assert.ok(total <= 250_000, `budget must hold: got ${total}`);
+	// the newest result survives whole
+	assert.equal(tools.at(-1)?.content.length, 100_000);
+	// and older ones are masked with an explanation
+	assert.match(tools[0].content, /^\[tool result cleared/);
+});
+
+test("budgetForModel scales with the model's window", () => {
+	assert.equal(budgetForModel(undefined), DEFAULT_BUDGET_CHARS);
+	// a 1M-token model can take the whole trace (~2 chars per token, half the
+	// window reserved for schemas, system prompt and the answer)
+	const big = budgetForModel(1_000_000);
+	assert.ok(big > 1_500_000, `expected >1.5M chars for a 1M-token model, got ${big}`);
+	// a 32k model stays conservative
+	const small = budgetForModel(32_000);
+	assert.ok(small <= DEFAULT_BUDGET_CHARS, `expected <= default, got ${small}`);
 });

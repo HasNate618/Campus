@@ -54,7 +54,13 @@ export interface HistoryOptions {
 	keepRecentToolResults?: number;
 }
 
-export const DEFAULT_BUDGET_CHARS = 150_000;
+/**
+ * Budget when the model's window is unknown. Tool results are JSON-ish, so a
+ * token is closer to 2.5-3 chars than 4; 600k chars lands around 200-250k
+ * tokens, which the free/hosted models in this gateway handle (one live turn
+ * carried ~1.2M chars without complaint) while still bounding a runaway session.
+ */
+export const DEFAULT_BUDGET_CHARS = 600_000;
 export const DEFAULT_KEEP_RECENT = 16;
 
 const callId = (nodeId: string) => `call_${nodeId}`;
@@ -168,22 +174,54 @@ export function buildHistory(nodes: HistoryNode[], opts: HistoryOptions = {}): W
 		out.push({ role: "assistant", content: n.content || "" });
 	}
 
-	// Budget: mask the OLDEST results first, never the newest `keepRecent`.
+	// Budget: mask the OLDEST results first. `keepRecent` is a FLOOR, not a
+	// wall: a handful of huge reads can be the whole payload, and an exemption
+	// that ignores their size silently blows the budget (one live session held
+	// 1.17M chars in its newest 16 results). So keep the newest few, and if the
+	// floor itself is over budget, give those up too, newest first kept last.
 	let total = resultSlots.reduce((sum, s) => sum + out[s.index].content.length, 0);
 	if (total > budget) {
-		const newestFirst = [...resultSlots].sort(
-			(a, b) => resultSlots.indexOf(b) - resultSlots.indexOf(a),
-		);
-		for (let rank = 0; rank < newestFirst.length && total > budget; rank++) {
-			if (rank < keepRecent) continue;
-			const slot = newestFirst[rank];
+		const oldestFirst = resultSlots.map((_, i) => i);
+		const floor = Math.min(keepRecent, resultSlots.length);
+		const maskAt = (slotIndex: number) => {
+			const slot = resultSlots[slotIndex];
 			const original = out[slot.index].content.length;
 			const masked =
 				`[tool result cleared to save context: ${slot.node.tool || "tool"}` +
 				`(${argsText(slot.node)}) returned ${original} chars]`;
 			out[slot.index].content = masked;
 			total -= original - masked.length;
+		};
+		// pass 1: everything older than the floor
+		for (const i of oldestFirst.slice(0, Math.max(0, resultSlots.length - floor))) {
+			if (total <= budget) break;
+			maskAt(i);
+		}
+		// pass 2: the floor itself, oldest of those first, never the last one
+		for (let i = Math.max(0, resultSlots.length - floor); i < resultSlots.length - 1; i++) {
+			if (total <= budget) break;
+			maskAt(i);
 		}
 	}
 	return out;
+}
+
+/**
+ * How many characters of tool output this model can take.
+ *
+ * A 1M-token model can hold the whole trace; a small local one cannot, and
+ * sending 2M chars to it fails the turn outright. ~4 chars/token, with room
+ * reserved for the tool schemas (~19k chars), the system prompt and the answer.
+ * Unknown models get the conservative default.
+ */
+export function budgetForModel(
+	contextTokens: number | null | undefined,
+	reserveChars = 60_000,
+): number {
+	if (!contextTokens || contextTokens <= 0) return DEFAULT_BUDGET_CHARS;
+	// ~2 chars of tool output per token (JSON paths and punctuation tokenize
+	// denser than prose), leaving half the window for schemas, system prompt,
+	// answer and the model's own reasoning.
+	const usable = contextTokens * 2 - reserveChars;
+	return Math.max(20_000, Math.round(usable));
 }
