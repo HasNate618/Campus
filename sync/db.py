@@ -90,6 +90,23 @@ class DB:
         # dropbox submissions endpoint, refreshed on every sync
         if "submissions_json" not in acols:
             self.conn.execute("ALTER TABLE assignments ADD COLUMN submissions_json TEXT")
+        # A read that FAILS must never look like a read that succeeded. The
+        # error and the timestamp live beside the data so a 403 at term close
+        # cannot erase a score, and a dead endpoint cannot look fresh forever.
+        if "submissions_error" not in acols:
+            self.conn.execute("ALTER TABLE assignments ADD COLUMN submissions_error TEXT")
+        if "submissions_synced_at" not in acols:
+            self.conn.execute("ALTER TABLE assignments ADD COLUMN submissions_synced_at TEXT")
+        # What the LMS said each downloaded file IS, so a resubmission under the
+        # same filename is fetched again instead of silently keeping old bytes.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS lms_files (
+                path      TEXT PRIMARY KEY,
+                file_id   INTEGER,
+                size      INTEGER,
+                sha256    TEXT,
+                synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )""")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS chat_attachments (
                 id TEXT PRIMARY KEY,
@@ -300,6 +317,35 @@ class DB:
                ON CONFLICT(course_id, category_name)
                DO UPDATE SET group_name=excluded.group_name""",
             (course_id, category_name, group_name))
+        self.conn.commit()
+
+    def set_submissions_state(self, assignment_id: int, error: str | None, synced_at: str) -> None:
+        """Record the OUTCOME of a submissions read, separately from its data.
+
+        `submissions_json` is only ever written on success, so a 403 or a broken
+        endpoint leaves the last good mirror intact; the error and the timestamp
+        say what happened and when.
+        """
+        self.conn.execute(
+            "UPDATE assignments SET submissions_error=?, submissions_synced_at=? WHERE id=?",
+            (error, synced_at, assignment_id),
+        )
+        self.conn.commit()
+
+    def lms_file_state(self, path: str) -> tuple[int | None, int | None]:
+        """(file_id, size) the LMS reported when `path` was last downloaded."""
+        row = self.conn.execute(
+            "SELECT file_id, size FROM lms_files WHERE path=?", (path,)).fetchone()
+        return (row["file_id"], row["size"]) if row else (None, None)
+
+    def record_lms_file(self, path: str, file_id, size, sha256: str | None = None) -> None:
+        self.conn.execute(
+            """INSERT INTO lms_files (path, file_id, size, sha256, synced_at)
+               VALUES (?,?,?,?, datetime('now'))
+               ON CONFLICT(path) DO UPDATE SET
+                 file_id=excluded.file_id, size=excluded.size,
+                 sha256=excluded.sha256, synced_at=excluded.synced_at""",
+            (path, file_id, size, sha256))
         self.conn.commit()
 
     def upsert_assignment(self, course_id: int, a: dict) -> tuple[int, bool]:

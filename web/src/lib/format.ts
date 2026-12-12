@@ -97,3 +97,18 @@ export function eventDayKey(e: { starts_at: string }): string {
   const d = parseDate(e.starts_at)
   return d ? dayKey(d) : ''
 }
+
+/**
+ * URL for a file under the course corpus.
+ *
+ * `encodeURI` leaves `#` and `?` alone, so "Lab #2 report.pdf" was truncated at
+ * the `#` and 404'd on every open/download control. Encode each segment — the
+ * server takes a path, not a query string.
+ */
+export function assetHref(local: string): string {
+  const encoded = String(local)
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `/api/assets/${encoded}`;
+}

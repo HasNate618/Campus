@@ -5,7 +5,7 @@ import { api } from '@/api/client'
 import { useZoneKeys } from '@/lib/keynav'
 import { useChat } from '@/chat/ChatContext'
 import { sanitizeHtml } from '@/lib/sanitize'
-import { fmtDateTimeInZone, fmtDue, isPast } from '@/lib/format'
+import { assetHref, fmtDateTimeInZone, fmtDue, isPast } from '@/lib/format'
 import type { Assignment, Rubric, RubricCell, SubmissionFile } from '@/types'
 
 function cellText(c?: RubricCell): string {
@@ -60,7 +60,7 @@ function AssetChip({ file }: { file: SubmissionFile }) {
       </span>
     )
   }
-  const href = `/api/assets/${encodeURI(file.local)}`
+  const href = assetHref(file.local)
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
       <a
@@ -96,6 +96,7 @@ function statusChip(a: Assignment): { cls: string; label: string } {
   if (submitted?.status_label) return { cls: 'chip green', label: submitted.status_label }
   if (a.status === 'submitted' || a.status === 'graded') return { cls: 'chip green', label: a.status }
   if (a.status === 'extended') return { cls: 'chip amber', label: a.status }
+  if (a.closed) return { cls: 'chip', label: 'Closed' }
   if (isPast(a.due_at)) return { cls: 'chip red', label: 'overdue' }
   return { cls: 'chip', label: 'open' }
 }
@@ -242,7 +243,7 @@ export function AssignmentDetailPage() {
                 <span key={at.FileId} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                   <a
                     className="chip"
-                    href={`/api/assets/${encodeURI(at.local)}`}
+                    href={assetHref(at.local)}
                     target="_blank"
                     rel="noreferrer noopener"
                     style={{ textDecoration: 'none', color: 'inherit' }}
@@ -251,7 +252,7 @@ export function AssignmentDetailPage() {
                   </a>
                   <a
                     className="icon-btn"
-                    href={`/api/assets/${encodeURI(at.local)}`}
+                    href={assetHref(at.local)}
                     download={at.FileName}
                     title={`Download ${at.FileName}`}
                     aria-label={`Download ${at.FileName}`}
@@ -267,6 +268,15 @@ export function AssignmentDetailPage() {
             )}
           </div>
         </>
+      ) : null}
+      {a.submissions_error ? (
+        <p className="muted" style={{ margin: '0 0 10px' }}>
+          Brightspace wouldn&apos;t let this account read the submissions
+          {a.submissions_error === 'no access' ? '' : ` (${a.submissions_error})`}
+          {a.submissions_synced_at
+            ? ` — showing the copy read ${fmtDateTimeInZone(a.submissions_synced_at, zone)}`
+            : ''}{' '}
+        </p>
       ) : null}
       {a.submissions?.length ? (
         <>
@@ -318,6 +328,12 @@ export function AssignmentDetailPage() {
                       )}
                       {sub.feedback_files?.map((f) => <AssetChip key={`fb-${f.FileId}`} file={f} />)}
                     </div>
+                    {sub.derived && (
+                      <p className="muted" style={{ margin: '6px 0 0' }}>
+                        Files from an earlier read, kept in the workspace — Brightspace no
+                        longer serves this folder, so dates and marks can&apos;t be refreshed.
+                      </p>
+                    )}
                     {sub.feedback_text && (
                       <p className="muted" style={{ margin: '6px 0 0' }}>
                         {sub.feedback_text}

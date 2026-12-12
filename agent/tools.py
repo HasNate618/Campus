@@ -861,7 +861,11 @@ def mutate_update_assignment(db: DB, cfg: Config, args: dict) -> dict:
     row = db.conn.execute(q + " LIMIT 1", params).fetchone()
     if not row:
         return {"error": f"assignment id {args['id']} not found"}
-    before = dict(row)
+    # The submission mirror is not the model's to edit, and pasting it into the
+    # tool result (and into audit_log) bloats both: keep the columns that mutate.
+    _KEEP = ("id", "course_id", "title", "due_at", "status", "weight", "notes",
+             "description", "url", "category", "points")
+    before = {k: row[k] for k in _KEEP if k in row.keys()}
     updates, params = [], []
     for field in ("due_at", "status", "notes"):
         if args.get(field) is not None:
@@ -871,7 +875,8 @@ def mutate_update_assignment(db: DB, cfg: Config, args: dict) -> dict:
         return {"error": "no fields to update (due_at/status/notes)"}
     params.append(row["id"])
     db.conn.execute(f"UPDATE assignments SET {', '.join(updates)}, updated_at=datetime('now') WHERE id=?", params)
-    after = dict(db.conn.execute("SELECT * FROM assignments WHERE id=?", (row["id"],)).fetchone())
+    row2 = db.conn.execute("SELECT * FROM assignments WHERE id=?", (row["id"],)).fetchone()
+    after = {k: row2[k] for k in _KEEP if k in row2.keys()}
     db.audit("ai", "assignments", row["id"], "update", {"before": before, "after": after})
     db.conn.commit()
     return {"updated": True, "assignment": after}

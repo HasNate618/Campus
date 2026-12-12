@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS assignments (
     points      REAL,                                    -- Assessment.ScoreDenominator (max points)
     attachments_json TEXT,                               -- [{FileId, FileName, Size}]
     submissions_json TEXT,                               -- your/group submission + feedback
+    submissions_error TEXT,                              -- why the last read failed (NULL = read ok)
+    submissions_synced_at TEXT,                          -- when submissions were last READ
     availability_json TEXT,                              -- {StartDate, EndDate}
     notes       TEXT,                                    -- AI/user annotations (extensions etc)
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),

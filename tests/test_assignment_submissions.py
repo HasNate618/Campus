@@ -90,10 +90,12 @@ class FakeClient:
             return {"Id": FOLDER["Id"], "Attachments": []}
         return []
 
+    body: dict = {}
+
     def get_raw(self, path):
         fid = str(path).rsplit("/", 1)[-1]
-        body = b"%PDF-1.4 " + fid.encode()
-        return FakeResponse(body)
+        payload = self.body.get(int(fid)) if fid.isdigit() else None
+        return FakeResponse(payload if payload is not None else b"%PDF-1.4 " + fid.encode())
 
 
 @pytest.fixture()
@@ -192,8 +194,12 @@ def test_a_forbidden_folder_is_recorded_not_guessed(engine):
     eng = build(FakeClient(None, fail="403"))
     eng.sync_dropbox(cid, 201424)
 
-    got = _stored(db, cid)
-    assert got == [{"error": "no access"}]
+    row = db.conn.execute(
+        "SELECT submissions_json, submissions_error, submissions_synced_at FROM assignments"
+        " WHERE course_id=?", (cid,)).fetchone()
+    assert row["submissions_json"] is None, "a 403 must not fabricate submission data"
+    assert row["submissions_error"] == "no access"
+    assert row["submissions_synced_at"], "the read attempt has to be stamped"
 
 
 def test_a_broken_read_keeps_what_is_stored(engine):
@@ -273,11 +279,62 @@ def test_course_material_outranks_your_own_submission():
     lecture = Row(id=1, ref="2026F/ECE4436A/Lectures/Chapter 03.md", text="transport layer")
     mine = Row(id=2, ref="2026F/ECE4436A/Assignments/Assignment 03/"
                         "Submissions/Nathan Emmanuel Espejo/report.md", text="transport layer")
-    ranked = [(0.80, lecture), (0.80, mine)]
-
-    out = _demote_submissions(ranked, 5)
+    # within the penalty margin: the lecture must win. With the penalty at 1.0
+    # (or the demotion dropped) this order is unchanged by the sort and the
+    # assertion fails — the earlier 0.80/0.80 case passed either way.
+    out = _demote_submissions([(0.85, mine), (0.80, lecture)], 5)
     assert [r["id"] for _, r in out] == [1, 2]
 
-    # a clearly better submission still beats a weak lecture chunk
-    out2 = _demote_submissions([(0.30, lecture), (0.95, mine)], 5)
+    # beyond the margin a submission still wins on merit
+    out2 = _demote_submissions([(0.95, mine), (0.30, lecture)], 5)
     assert [r["id"] for _, r in out2] == [2, 1]
+
+
+def test_a_403_never_erases_a_marked_submission(engine):
+    """Term close answers 403 on every folder — the score must survive it."""
+    build, db, cid = engine
+    eng = build(FakeClient(MARKED_SUBMISSIONS))
+    eng.sync_dropbox(cid, 201424)
+    good = _stored(db, cid)
+    assert good and good[0]["score"] == 95.0
+
+    eng2 = build(FakeClient(None, fail="403"))
+    eng2.sync_dropbox(cid, 201424)
+
+    row = db.conn.execute(
+        "SELECT submissions_json, submissions_error FROM assignments WHERE course_id=?",
+        (cid,)).fetchone()
+    assert _stored(db, cid) == good, "the mirror must survive a later 403"
+    assert row["submissions_error"] == "no access"
+
+
+def test_a_resubmission_under_the_same_name_is_fetched_again(engine):
+    """Same filename, new FileId: keeping the old bytes would silently lie."""
+    build, db, cid = engine
+    first = [{
+        "Entity": {"DisplayName": "Nathan Emmanuel Espejo", "EntityId": 93954,
+                   "EntityType": "User", "Active": True},
+        "Status": 1, "Feedback": None,
+        "Submissions": [{"Id": 101, "SubmittedBy": {"DisplayName": "Nathan Emmanuel Espejo"},
+                         "SubmissionDate": "2026-12-01T00:00:00.000Z",
+                         "Files": [{"FileId": 11, "FileName": "report.pdf", "Size": 5}]}],
+    }]
+    eng = build(FakeClient(first))
+    eng.client.body = {11: b"OLD!!"}
+    eng.sync_dropbox(cid, 201424)
+    rec = _stored(db, cid)[0]
+    dest = Path(eng.cfg.data_root) / rec["files"][0]["local"]
+    assert dest.read_bytes() == b"OLD!!"
+
+    # the student replaces the file: same name, new FileId, new bytes
+    second = [dict(first[0], Submissions=[{"Id": 102,
+                 "SubmittedBy": {"DisplayName": "Nathan Emmanuel Espejo"},
+                 "SubmissionDate": "2026-12-02T00:00:00.000Z",
+                 "Files": [{"FileId": 22, "FileName": "report.pdf", "Size": 9}]}])]
+    eng2 = build(FakeClient(second))
+    eng2.client.body = {22: b"NEW FILE!"}
+    eng2.sync_dropbox(cid, 201424)
+
+    rec2 = _stored(db, cid)[0]
+    dest2 = Path(eng2.cfg.data_root) / rec2["files"][0]["local"]
+    assert dest2.read_bytes() == b"NEW FILE!", "the resubmission must replace the old bytes"

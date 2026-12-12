@@ -171,6 +171,10 @@ def course_hub(course_id: int) -> dict | None:
     assignments_upcoming = _rows(
         """SELECT * FROM assignments WHERE course_id=? AND due_at IS NOT NULL
            AND due_at >= datetime('now') ORDER BY due_at LIMIT 8""", (course_id,))
+    # The dashboard never reads the submission mirror; shipping it was 6 KB of
+    # nested rubric/feedback JSON per row.
+    for a in assignments_upcoming:
+        a.pop("submissions_json", None)
     memory_facts = _rows(
         "SELECT id, fact, category FROM memory_facts WHERE course_id=? AND is_active=1 "
         "ORDER BY id DESC LIMIT 12", (course_id,))
@@ -789,7 +793,57 @@ def get_assignment(course_id: int, assignment_id: int) -> dict | None:
         return None
     out = _parse_assignment(r)
     out["grade"] = _assignment_grade(r)
+    # The LMS stops serving submissions once a course closes (403 "past-semester
+    # course"), and an older build let that 403 overwrite the mirror. The FILES
+    # are still on disk and in the corpus, so show what is actually there instead
+    # of an assignment that looks never submitted.
+    if not out.get("submissions"):
+        out["submissions"] = _submission_files_on_disk(r) or None
     return out
+
+
+def _submission_files_on_disk(assignment: dict) -> list[dict]:
+    """Submission files already downloaded for this folder, grouped by submitter.
+
+    Derived from the corpus rather than the LMS, so it survives term close. Kept
+    deliberately minimal: it can say which files exist, not when they were handed
+    in or how they were marked.
+    """
+    from sync.sync import _safe_name
+
+    course = _row("SELECT term, code FROM courses WHERE id=?", (assignment["course_id"],))
+    title = assignment.get("title") or ""
+    if not course or not title:
+        return []
+    prefix = (f"{course['term']}/{course['code'].replace(' ', '')}/Assignments/"
+              f"{_safe_name(title)}/Submissions/")
+    rows = _rows(
+        "SELECT path, size FROM files WHERE course_id=? AND path LIKE ? ORDER BY path",
+        (assignment["course_id"], prefix + "%"))
+    by_person: dict[str, list[dict]] = {}
+    for row in rows:
+        rel = row["path"][len(prefix):]
+        if "/" not in rel:
+            continue
+        person, name = rel.split("/", 1)
+        if name.endswith(".md"):
+            continue                       # extracted sibling of a PDF
+        by_person.setdefault(person, []).append({
+            "FileName": name,
+            "Size": row["size"],
+            "local": row["path"],
+            "submitted_by": person,
+        })
+    if not by_person:
+        return []
+    group = assignment.get("group_category") is not None
+    return [{
+        "entity": person,
+        "entity_kind": "group" if group else "user",
+        "status_label": "on disk",
+        "derived": True,
+        "files": files,
+    } for person, files in sorted(by_person.items())]
 
 
 def _assignment_grade(assignment: dict) -> dict | None:

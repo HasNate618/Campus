@@ -60,6 +60,10 @@ export interface Assignment {
   /** What was handed in on this folder (yours, or your group's) plus marking.
    *  Read-only mirror of the LMS dropbox; `error` means the folder forbade the read. */
   submissions?: SubmissionRecord[] | null
+  /** Why the last submissions read failed (null/absent = it succeeded). */
+  submissions_error?: string | null
+  /** When submissions were last read from the LMS (UTC). */
+  submissions_synced_at?: string | null
   availability?: { StartDate?: string; EndDate?: string } | null
   notes?: string | null
 }
@@ -88,6 +92,8 @@ export interface SubmissionRecord {
   feedback_files?: SubmissionFile[]
   feedback_text?: string | null
   rubric?: unknown[]
+  /** True when the record comes from files on disk, not a live LMS read. */
+  derived?: boolean
 }
 
 export interface AssignmentGrade {

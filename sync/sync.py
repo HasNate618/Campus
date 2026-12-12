@@ -769,7 +769,8 @@ class SyncEngine:
     _SUBMISSION_STATUS = {0: "not submitted", 1: "submitted", 2: "returned", 3: "completed"}
 
     def _sync_folder_submissions(self, course_id: int, org_unit: int, folder_id: int,
-                                 folder_name: str, course_dir: Path) -> str | None:
+                                 folder_name: str, course_dir: Path
+                                 ) -> tuple[str | None, str | None]:
         """Mirror what was handed in, and how it was marked.
 
         What the API returns is exactly what this account may see: its own
@@ -789,13 +790,13 @@ class SyncEngine:
             msg = str(exc)
             if isinstance(exc, D2LError) and "403" in msg:
                 log.info("dropbox folder %s submissions: no access", folder_id)
-                return json.dumps([{"error": "no access"}])
+                return None, "no access"
             log.warning("dropbox folder %s submissions failed: %s", folder_id, msg[:80])
-            return None
+            return None, msg[:200]
         if isinstance(subs, dict):
             subs = [subs]
         if not isinstance(subs, list):
-            return None
+            return None, "unexpected submissions payload"
 
         records: list = []
         for s in subs:
@@ -816,7 +817,8 @@ class SyncEngine:
                     }
                     local = self._save_submission_file(
                         course_id, org_unit, folder_id, folder_name, course_dir,
-                        attempt.get("Id"), f.get("FileId"), submitter, entry["FileName"])
+                        attempt.get("Id"), f.get("FileId"), submitter, entry["FileName"],
+                        expected_size=f.get("Size"))
                     if local:
                         entry["local"] = local
                     files.append(entry)
@@ -856,18 +858,29 @@ class SyncEngine:
                 "feedback_text": ((feedback.get("Feedback") or {}).get("Text") or "").strip() or None,
                 "rubric": feedback.get("RubricAssessments") or [],
             })
-        return json.dumps(records)
+        return json.dumps(records), None
 
     def _save_submission_file(self, course_id: int, org_unit: int, folder_id: int,
                               folder_name: str, course_dir: Path, submission_id,
-                              file_id, submitter: str, filename: str) -> str | None:
+                              file_id, submitter: str, filename: str,
+                              expected_size=None) -> str | None:
         """Download one submission file; returns its corpus-relative path."""
         if file_id is None:
             return None
         base = course_dir / "Assignments" / _safe_name(folder_name) / "Submissions" \
             / _safe_name(submitter or "unknown")
         dest = base / _safe_name(filename)
-        if not (dest.exists() and dest.stat().st_size > 0):
+        rel = dest.relative_to(course_dir).as_posix()
+        local = f"{course_dir.parent.name}/{course_dir.name}/{rel}"
+        # A student can resubmit under the SAME filename, and the file on disk
+        # then no longer matches what the LMS holds. Compare the LMS's own
+        # (FileId, Size) against what we recorded for this path; a mismatch —
+        # or no record at all — means fetch it again.
+        known_id, _known_size = self.db.lms_file_state(local)
+        already_current = (
+            dest.exists() and dest.stat().st_size > 0 and known_id == file_id
+        )
+        if not already_current:
             if submission_id is None:
                 return None           # feedback files need their own endpoint
             try:
@@ -884,10 +897,9 @@ class SyncEngine:
                 return None
         if not dest.exists() or dest.stat().st_size == 0:
             return None
-        rel = dest.relative_to(course_dir).as_posix()
-        local = f"{course_dir.parent.name}/{course_dir.name}/{rel}"
         try:
             sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+            self.db.record_lms_file(local, file_id, dest.stat().st_size, sha)
             file_id_db, is_new, changed = self.db.upsert_file(
                 course_id, local, "assignment", "brightspace",
                 sha, dest.stat().st_size)
@@ -993,10 +1005,10 @@ class SyncEngine:
             if attachments:
                 self._download_assignment_attachments(course_id, org_unit, f.get("Id"), f.get("Name"),
                                                       attachments, course_dir)
-            submissions_json = self._sync_folder_submissions(
+            submissions_json, submissions_error = self._sync_folder_submissions(
                 course_id, org_unit, f.get("Id"), f.get("Name") or "Assignment", course_dir)
             availability = f.get("Availability") or None
-            self.db.upsert_assignment(course_id, {
+            assignment_id, _ = self.db.upsert_assignment(course_id, {
                 "title": f.get("Name", "Assignment"),
                 "description": desc,
                 "due_at": f.get("DueDate"),
@@ -1017,6 +1029,12 @@ class SyncEngine:
                 # back to the assignment exactly instead of by title
                 "brightspace_grade_item_id": f.get("GradeItemId"),
             })
+            # The read's OUTCOME, kept beside its data: submissions_json above is
+            # None on any failure, so COALESCE leaves the last good mirror alone.
+            if assignment_id:
+                self.db.set_submissions_state(
+                    assignment_id, submissions_error,
+                    datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
 
     # ── grades (read-only projection of the LMS gradebook) ───────────────
     def sync_grades(self, course_id: int, org_unit: int) -> None:

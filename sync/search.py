@@ -384,15 +384,20 @@ SUBMISSION_PENALTY = 0.9
 
 
 def _demote_submissions(ranked: list, top_k: int) -> list:
-    """Nudge submission chunks below course material of equal relevance."""
+    """Nudge submission chunks below course material of comparable relevance.
+
+    Ordering only: the score reported to the caller stays the real similarity, so
+    a citation's "score" means what it says. Two chunks within a hair of each
+    other therefore trade places even though their numbers are unchanged.
+    """
     if not any(SUBMISSION_REF in (r["ref"] or "") for _, r in ranked):
         return ranked[:top_k]
-    out = sorted(
-        ((s * SUBMISSION_PENALTY if SUBMISSION_REF in (r["ref"] or "") else s, r)
-         for s, r in ranked),
-        key=lambda t: t[0], reverse=True,
+    order = sorted(
+        range(len(ranked)),
+        key=lambda i: (ranked[i][0] * (SUBMISSION_PENALTY if SUBMISSION_REF in (ranked[i][1]["ref"] or "") else 1.0)),
+        reverse=True,
     )
-    return out[:top_k]
+    return [ranked[i] for i in order[:top_k]]
 
 
 def _snippet_ex(text: str, query: str, width: int = 240) -> tuple[str, int, int]:
@@ -495,10 +500,14 @@ def search(cfg, db, query: str, course_id: int | None = None,
         logging.getLogger(__name__).warning(
             "rerank unavailable (%s); keeping cosine order", e)
         scores = [s for s, _ in scored]
-    ranked = sorted(
-        ((scores[i], r) for i, (_, r) in enumerate(scored)),
-        key=lambda t: t[0], reverse=True,
-    )[:top_k]
+    # Demote submissions BEFORE the top_k cut: slicing first meant a submission
+    # at slot 5 could never be displaced by the lecture chunk at slot 6, which is
+    # exactly the case this is for.
+    ranked = _demote_submissions(
+        sorted(((scores[i], r) for i, (_, r) in enumerate(scored)),
+               key=lambda t: t[0], reverse=True),
+        top_k,
+    )
     # verbatim phrase matches are the answer to "where is this said" — the
     # reranker can still bury a long/noisy chunk below unrelated noise, so
     # force them to the FRONT of the result set (append-then-slice would
@@ -531,10 +540,7 @@ def search(cfg, db, query: str, course_id: int | None = None,
         if term_hits:
             ranked = term_hits[:top_k] + ranked
             ranked = ranked[:top_k]
-    return [
-        _hit(r, query, round(score, 4))
-        for score, r in _demote_submissions(ranked, top_k)
-    ]
+    return [_hit(r, query, round(score, 4)) for score, r in ranked]
 
 
 def _lexical_rank(db, q, query: str, course_id: int | None, top_k: int,
