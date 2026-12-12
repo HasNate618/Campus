@@ -1959,7 +1959,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			);
 			return true;
 		},
-		[activeFor, sessions, setLastCourse, streamTurn],
+		[activeFor, sessions, setLastCourse, streamTurn, contexts],
 	);
 
 	const regenerate = useCallback(
@@ -2007,7 +2007,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				makeUuid(),
 			);
 		},
-		[sessions, streamTurn],
+		[sessions, streamTurn, contexts],
 	);
 
 	const editMessage = useCallback(
@@ -2027,18 +2027,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			// otherwise the server keeps them and the next load brings them back
 			// beside the new answer (a fork the user never asked for).
 			recordDeletions(session.serverId, doomed);
-			const history = pathFor(session)
-				.filter(
-					(n) =>
-						n.id !== nodeId &&
-						!doomed.has(n.id) &&
-						n.role !== "tool" &&
-						!(n.role === "assistant" && n.intermediate),
-				)
-				.map((n) => ({
-					role: n.role as "user" | "assistant",
-					content: n.content,
-				}));
+			// Edit-and-resend needs the SAME history as a normal send: dropping the
+			// tool trace here meant editing a typo in message 3 of a long
+			// conversation silently rewound the model to prose-only.
+			const editableModel = resolveTurnModel(session, modelRef.current, modelsRef.current);
+			const history: WireMessage[] = buildHistory(
+				historyNodes(
+					pathFor(session).filter((n) => n.id !== nodeId && !doomed.has(n.id)),
+					session.nodes,
+				),
+				{ budgetChars: budgetForModel(editableModel ? contexts[editableModel] : undefined) },
+			);
 			setSessions((ss) =>
 				ss.map((s) => {
 					if (s.id !== sessionId) return s;
@@ -2075,7 +2074,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				makeUuid(),
 			);
 		},
-		[sessions, streamTurn, recordDeletions],
+		[sessions, streamTurn, recordDeletions, contexts],
 	);
 
 	const deleteMessage = useCallback(
