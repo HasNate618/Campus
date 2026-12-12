@@ -22,6 +22,7 @@ import {
 	unionNodes,
 } from "@/lib/chatMerge";
 import { pathFor, rootBranches, tipOf } from "@/lib/chatTree";
+import { buildHistory, historyNodes, type WireMessage } from "@/lib/chatHistory";
 
 /** Re-exported for the view, which imports it alongside the context. */
 export { pathFor } from "@/lib/chatTree";
@@ -1410,7 +1411,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			userNodeId: string,
 			message: string,
 			courseId: number | null,
-			history: { role: "user" | "assistant"; content: string }[],
+			history: WireMessage[],
 			attachments: ChatAttachment[] = [],
 			model?: string | null,
 			serverId?: number | null,
@@ -1878,14 +1879,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				nodes: [],
 				activeNodeId: null,
 			};
-			const history = pathFor(session)
-				.filter(
-					(n) => n.role !== "tool" && !(n.role === "assistant" && n.intermediate),
-				)
-				.map((n) => ({
-					role: n.role as "user" | "assistant",
-					content: n.content,
-				}));
+			// Everything the model needs to remember about earlier turns: the tool
+			// calls AND their results, oldest results masked only when the payload
+			// would blow the budget (see lib/chatHistory).
+			const history: WireMessage[] = buildHistory(
+				historyNodes(pathFor(session), session.nodes),
+			);
 
 			const userNodeId = makeUuid();
 			// Both ids exist before the request goes out: the server stores this
@@ -1978,16 +1977,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			// inflated tokens, and leaked other branches' context.
 			const path = pathFor(session);
 			const cutAt = path.findIndex((n) => n.id === parentId);
-			const history = (cutAt >= 0 ? path.slice(0, cutAt) : path)
-				.filter(
-					(n) =>
-						n.role !== "tool" &&
-						!(n.role === "assistant" && n.intermediate),
-				)
-				.map((n) => ({
-					role: n.role as "user" | "assistant",
-					content: n.content,
-				}));
+			const history: WireMessage[] = buildHistory(
+				historyNodes(cutAt >= 0 ? path.slice(0, cutAt) : path, session.nodes),
+			);
 			busyRef.current = true;
 			setBusy(true);
 			streamTurn(

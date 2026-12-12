@@ -376,7 +376,7 @@ export async function streamChat(
 	message: string,
 	courseId: number | null,
 	onEvent: (event: string, data: unknown) => void,
-	history: { role: "user" | "assistant"; content: string }[] = [],
+	history: import("@/lib/chatHistory").WireMessage[] = [],
 	model?: string,
 	branch?: string,
 	attachments: string[] = [],
