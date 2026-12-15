@@ -58,3 +58,6 @@ takes the fast path and settles with CI afterwards.
 
 With the fast path, a `deploy-now` commit goes live in roughly 20 seconds; an
 ordinary commit waits for CI (about a minute) and then for the next poll.
+
+A push that touches neither `web/` nor the lockfile skips the web build, which is
+the slowest step.
