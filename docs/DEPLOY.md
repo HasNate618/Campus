@@ -6,3 +6,44 @@ Campus ships a `campus-deploy` skill (see `../skills/campus-deploy/SKILL.md`) th
 
 Replace `<your goal>` with what you actually want, for example "I have an OpenAI API key and want chat working against my Brightspace courses." The skill tells the agent the real prerequisites so it doesn't guess.
 
+
+## Deploying on every push (optional)
+
+If you host Campus on a machine you push to from somewhere else, a two-minute
+timer closes the gap between "pushed" and "running" — no manual pull. The
+important part is what it refuses to do:
+
+- **Uncommitted edits or unpushed local commits** — skip. A checkout someone is
+  editing is not a deploy target.
+- **CI unfinished or failed** — skip. Deploy what the suite has already passed.
+- **The same commit that failed to start last time** — skip, so a bad push does
+  not become a restart loop.
+
+Otherwise it fast-forwards, rebuilds the web bundle (`scripts/build-web.sh`),
+restarts the service, then polls `/api/health`. If the app does not come up, the
+previous commit is restored, rebuilt and restarted, and the failure is reported.
+
+```ini
+# /etc/systemd/system/campus-deploy.service  (oneshot, runs as the repo owner)
+[Service]
+Type=oneshot
+User=campus
+WorkingDirectory=/srv/campus
+ExecStart=/srv/campus/scripts/autodeploy.sh
+```
+
+```ini
+# /etc/systemd/system/campus-deploy.timer
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target
+```
+
+`scripts/autodeploy.sh` is the logic above — keep it on the host rather than in
+the checkout, so a broken commit cannot break the thing that deploys commits.
+The same shape works with a CI job that SSHes in, if you would rather push than
+poll.
