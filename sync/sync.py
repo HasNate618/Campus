@@ -784,8 +784,7 @@ class SyncEngine:
         upsert then keeps whatever it already had).
         """
         try:
-            subs = self.client.get(
-                self.client.le(org_unit, f"/dropbox/folders/{folder_id}/submissions/"))
+            subs = self._folder_submissions(org_unit, folder_id)
         except Exception as exc:                      # noqa: BLE001 — one folder must not stop the rest
             msg = str(exc)
             if isinstance(exc, D2LError) and "403" in msg:
@@ -859,6 +858,28 @@ class SyncEngine:
                 "rubric": feedback.get("RubricAssessments") or [],
             })
         return json.dumps(records), None
+
+    def _folder_submissions(self, org_unit: int, folder_id: int):
+        """One folder's submissions, as far as this account may see them.
+
+        `.../submissions/` is the assessor view of a dropbox folder; a student
+        account gets 403 from it on most folders (it only answers on folders
+        where the LMS lets the learner see the folder's submission list).
+        Brightspace exposes the learner's own view separately, at
+        `.../submissions/mysubmissions/`, returning the same EntityDropbox
+        shape — so a 403 on the general route falls back to that rather than
+        declaring the folder unreadable. Only when BOTH refuse is the folder
+        recorded as "no access".
+        """
+        general = self.client.le(org_unit, f"/dropbox/folders/{folder_id}/submissions/")
+        try:
+            return self.client.get(general)
+        except D2LError as exc:
+            if "403" not in str(exc):
+                raise
+            own = self.client.le(
+                org_unit, f"/dropbox/folders/{folder_id}/submissions/mysubmissions/")
+            return self.client.get(own)
 
     def _save_submission_file(self, course_id: int, org_unit: int, folder_id: int,
                               folder_name: str, course_dir: Path, submission_id,

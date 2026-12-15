@@ -59,11 +59,20 @@ class FakeResponse:
 
 
 class FakeClient:
-    """Folder list + submissions; downloads return bytes keyed by FileId."""
+    """Folder list + submissions; downloads return bytes keyed by FileId.
+
+    `fail`:
+      None      — both submission routes answer
+      "403"     — BOTH routes refuse (the folder really is unreadable)
+      "no-list" — only the learner's own route answers (the real student case:
+                  the general /submissions/ route 403s, mysubmissions/ works)
+      "boom"    — a transport error
+    """
 
     def __init__(self, submissions, fail=None):
         self.submissions = submissions
-        self.fail = fail            # None | "403" | "boom"
+        self.fail = fail
+        self.calls: list[str] = []
 
     def le(self, org_unit, path):
         return path
@@ -73,10 +82,19 @@ class FakeClient:
 
     def get(self, path):
         p = str(path)
+        self.calls.append(p)
         if p.rstrip("/").endswith("/dropbox/folders"):
             return [FOLDER]
+        if p.rstrip("/").endswith("/submissions/mysubmissions"):
+            if self.fail in ("403", "boom"):
+                from sync.d2l import D2LError
+                raise D2LError("403 on " + p) if self.fail == "403" else ValueError("network exploded")
+            return self.submissions
         if p.rstrip("/").endswith("/submissions"):
             if self.fail == "403":
+                from sync.d2l import D2LError
+                raise D2LError("403 on " + p)
+            if self.fail == "no-list":
                 from sync.d2l import D2LError
                 raise D2LError("403 on " + p)
             if self.fail == "boom":
@@ -186,6 +204,24 @@ def test_a_marked_submission_carries_its_score(engine):
     assert rec["status_label"] == "graded"      # derived from the score, not Status=3
     assert rec["rubric"] and rec["rubric"][0]["OverallScore"] == 95.0
     assert rec["files"][0]["FileName"] == "a1.pdf"
+
+
+def test_a_403_on_the_folder_view_falls_back_to_the_learners_own(engine):
+    """What happened to every real folder: the assessor-shaped route 403s for a
+    student account, while the learner's own submissions route answers. The
+    mirror must use it instead of recording 'no access'."""
+    build, db, cid = engine
+    client = FakeClient(MARKED_SUBMISSIONS, fail="no-list")
+    eng = build(client)
+    eng.sync_dropbox(cid, 201424)
+
+    rec = _stored(db, cid)[0]
+    assert rec["entity"] == "Nathan Emmanuel Espejo"
+    assert rec["files"][0]["FileName"] == "a1.pdf"
+    row = db.conn.execute(
+        "SELECT submissions_error FROM assignments WHERE course_id=?", (cid,)).fetchone()
+    assert row["submissions_error"] is None
+    assert any(c.rstrip("/").endswith("/submissions/mysubmissions") for c in client.calls)
 
 
 def test_a_forbidden_folder_is_recorded_not_guessed(engine):
