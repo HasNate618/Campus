@@ -164,6 +164,23 @@ class DB:
             )""")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_nodes_session ON chat_nodes(session_id)")
+        # Exact wire messages each turn sent, keyed by the turn's user node id
+        # AND its answer node id (regenerate forks at the answer, so two answer
+        # siblings share the user node). Replayed verbatim on later turns so the
+        # prompt prefix stays byte-identical and an upstream prefix cache hits —
+        # see agent/history.py. It is a cache: an older shape is simply dropped.
+        wcols = {r[1] for r in self.conn.execute("PRAGMA table_info(chat_turn_wire)")}
+        if wcols and "assistant_node_id" not in wcols:
+            self.conn.execute("DROP TABLE chat_turn_wire")
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS chat_turn_wire (
+                session_id        INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                turn_node_id      TEXT NOT NULL,
+                assistant_node_id TEXT NOT NULL,
+                seq               INTEGER NOT NULL,
+                msg_json          TEXT NOT NULL,
+                PRIMARY KEY (session_id, turn_node_id, assistant_node_id, seq)
+            )""")
         # single-row client prefs (pinned models)
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS chat_prefs (

@@ -88,6 +88,28 @@ model, so it can reference any path it can name; a path that resolves in the
 corpus routes to the Content tab anyway, so a wrong choice still lands
 somewhere sensible.
 
+### Prompt prefix and caching
+
+Upstream gateways cache the longest shared token prefix of a request, so every
+byte before the new turn has to be identical to last turn's request:
+
+- `build_system_prompt` holds only slow-changing state (identity, rules,
+  environment, course scope, memory card, upcoming events). It is rebuilt from
+  live DB data every turn, so it is still current — it just only changes bytes
+  when the data does.
+- Per-turn context (`build_turn_context`: the clock, the current view) travels
+  with the *current user message*, after the system prompt and the transcript.
+  The system message sits ahead of the transcript, so per-turn content there
+  invalidates the whole conversation.
+- Each turn's exact wire messages are stored in `chat_turn_wire` keyed by the
+  turn's user node id, and later requests replay them verbatim instead of
+  rebuilding from the client's node tree (`agent/history.py`). The tree cannot
+  reproduce provider tool-call ids, tool-result JSON formatting, narration or
+  `reasoning_content`, server-appended context, or multi-iteration interleaving.
+- History budgeting (clear oldest tool results, then drop oldest turns) is
+  enforced server-side and batched, so the cleared frontier does not move on
+  every turn.
+
 ### UI direction
 
 Hybrid: **course hubs** (browse real content) + **chat rail** (context-aware).

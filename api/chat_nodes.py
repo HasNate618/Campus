@@ -145,6 +145,16 @@ def save_nodes(db, session_id: int, nodes: list[dict] | None,
         cur = db.conn.execute(
             "DELETE FROM chat_nodes WHERE session_id=? AND id=?", (session_id, nid))
         removed += cur.rowcount
+        # The turn's stored wire record (agent/history.py) belongs to the user
+        # node it is keyed by; an edit-and-resend that drops that node must not
+        # leave the old bytes behind for a later turn to replay.
+        try:
+            db.conn.execute(
+                "DELETE FROM chat_turn_wire WHERE session_id=? AND"
+                " (turn_node_id=? OR assistant_node_id=?)",
+                (session_id, nid, nid))
+        except Exception:
+            pass
     db.conn.commit()
     write_snapshot(db, session_id)
     if added or updated or removed:

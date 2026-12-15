@@ -248,6 +248,21 @@ CREATE TABLE IF NOT EXISTS chat_nodes (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_nodes_session ON chat_nodes(session_id);
 
+-- Exact wire messages each turn sent to the model, keyed by the user node id
+-- that started the turn. The client's tree reconstruction cannot reproduce them
+-- byte-for-byte (provider tool-call ids, JSON formatting of tool results,
+-- narration/reasoning, server-appended context), and a prefix cache breaks at
+-- the first divergent token — so later requests replay these rows verbatim.
+-- See agent/history.py.
+CREATE TABLE IF NOT EXISTS chat_turn_wire (
+    session_id        INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    turn_node_id      TEXT NOT NULL,   -- the user node that started the turn
+    assistant_node_id TEXT NOT NULL,   -- the answer node (siblings on regenerate)
+    seq               INTEGER NOT NULL,
+    msg_json          TEXT NOT NULL,
+    PRIMARY KEY (session_id, turn_node_id, assistant_node_id, seq)
+);
+
 -- Single-row client prefs (pinned models). id is pinned to 1 (one local user).
 CREATE TABLE IF NOT EXISTS chat_prefs (
     id        INTEGER PRIMARY KEY CHECK (id = 1),

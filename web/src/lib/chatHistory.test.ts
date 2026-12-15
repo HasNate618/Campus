@@ -16,11 +16,9 @@ import {
 	budgetForModel,
 	buildHistory,
 	DEFAULT_BUDGET_CHARS,
-	DEFAULT_KEEP_RECENT,
 	historyNodes,
 	PER_RESULT_CAP_CHARS,
 	type HistoryNode,
-	type WireMessage,
 } from "./chatHistory.ts";
 
 const node = (n: Partial<HistoryNode> & { id: string; role: string }): HistoryNode => ({
@@ -28,12 +26,6 @@ const node = (n: Partial<HistoryNode> & { id: string; role: string }): HistoryNo
 	content: "",
 	...n,
 });
-
-const chars = (wire: WireMessage[]) =>
-	wire.reduce(
-		(n, m) => n + (m.content?.length ?? 0) + (m.tool_calls?.reduce((a, c) => a + c.function.arguments.length, 0) ?? 0),
-		0,
-	);
 
 /** A turn: user -> assistant(answer) with N tool children. */
 function turn(i: number, resultChars: number, toolCount = 1): HistoryNode[] {
@@ -66,6 +58,16 @@ test("tool calls and results reach the model, request first then result then ans
 	assert.equal(wire[2].tool_call_id, call.id, "the result must answer that call");
 	assert.equal(wire[2].content, "x".repeat(20));
 	assert.equal(wire[3].content, "answer 0");
+});
+
+test("each user message carries its node id so the server can replay the turn", () => {
+	// The server swaps its stored wire record in by turn node id; without the tag
+	// the reconstruction would be sent as-is, and its bytes differ from what the
+	// turn actually sent (tool-call ids, JSON formatting, injected context), which
+	// breaks the prompt prefix cache at the first tool call.
+	const wire = buildHistory(turn(0, 20));
+	assert.equal(wire[0].nodeId, "u0");
+	assert.equal(wire.filter((m) => m.role === "tool").every((m) => m.nodeId === undefined), true);
 });
 
 test("several calls in one assistant message stay paired, with distinct ids", () => {
@@ -112,82 +114,6 @@ test("a single result is capped at what the turn itself showed", () => {
 	const tool = wire.find((m) => m.role === "tool");
 	assert.ok(tool!.content.length < PER_RESULT_CAP_CHARS + 200, `expected a cap, got ${tool!.content.length}`);
 	assert.match(tool!.content, /truncated for history: the result was 500000 chars/);
-});
-
-test("masking replaces arguments with a short, honest note", () => {
-	// The old placeholder embedded `args`, so masking a result whose file_write
-	// carried a long body produced a placeholder bigger than the result it
-	// replaced. Now the arguments are identified, not reproduced.
-	const longBody = "z".repeat(500);
-	const nodes: HistoryNode[] = [];
-	for (let i = 0; i < 4; i++) {
-		nodes.push(node({ id: `u${i}`, role: "user", content: `q${i}` }));
-		nodes.push(node({ id: `a${i}`, role: "assistant", parentId: `u${i}`, content: "" }));
-		nodes.push(
-			node({
-				id: `t${i}`,
-				role: "tool",
-				parentId: `a${i}`,
-				tool: "file_write",
-				args: { path: `f${i}`, content: longBody },
-				result: "w".repeat(4_000),
-			}),
-		);
-	}
-	const wire = buildHistory(nodes, { budgetChars: 9_000, keepRecentToolResults: 1 });
-	const placeholders = wire.filter(
-		(m) => m.role === "tool" && m.content.startsWith("[tool result cleared"),
-	);
-	assert.ok(placeholders.length >= 1, "older results should be masked");
-	for (const p of placeholders) {
-		assert.ok(p.content.length < 300, `placeholder must be short, got ${p.content.length}`);
-		assert.ok(!/z{100,}/.test(p.content), "the long argument must be truncated, not embedded");
-	}
-	assert.ok(chars(wire) <= 9_000, `payload ${chars(wire)} must fit`);
-});
-
-test("arguments count toward the budget, so turns are dropped when masking runs out", () => {
-	const bigArg = "z".repeat(300_000);
-	const nodes: HistoryNode[] = [];
-	for (let i = 0; i < 4; i++) {
-		nodes.push(node({ id: `u${i}`, role: "user", content: `q${i}` }));
-		nodes.push(node({ id: `a${i}`, role: "assistant", parentId: `u${i}`, content: "" }));
-		nodes.push(
-			node({
-				id: `t${i}`,
-				role: "tool",
-				parentId: `a${i}`,
-				tool: "file_write",
-				args: { path: `f${i}`, content: bigArg },
-				result: "ok",
-			}),
-		);
-	}
-	const wire = buildHistory(nodes, { budgetChars: 700_000 });
-	assert.ok(chars(wire) <= 700_000, `payload ${chars(wire)} must fit`);
-	assert.ok(
-		wire.some((m) => m.content === "q3" || m.tool_calls),
-		"the newest turn survives",
-	);
-	assert.ok(!wire.some((m) => m.content.includes("zzz")), "the dropped turns take their arguments with them");
-});
-
-test("the whole payload is budgeted, and old turns are dropped when masking runs out", () => {
-	// Prose and arguments count too: a long conversation with tiny tool results
-	// is still too big, and 180 placeholders have a floor masking cannot pass.
-	const nodes: HistoryNode[] = [];
-	for (let i = 0; i < 40; i++) nodes.push(...turn(i, 2_000));
-	const wire = buildHistory(nodes, { budgetChars: 30_000, keepRecentToolResults: DEFAULT_KEEP_RECENT });
-	assert.ok(chars(wire) <= 30_000, `payload ${chars(wire)} must fit the budget`);
-	assert.equal(wire[0].role, "user", "never start the wire with a tool message");
-	assert.equal(wire.at(-1)?.content, "answer 39", "the newest turn always survives");
-});
-
-test("the newest results survive masking", () => {
-	const wire = buildHistory(turn(0, 5_000, 4), { budgetChars: 12_000, keepRecentToolResults: 2 });
-	const tools = wire.filter((m) => m.role === "tool");
-	assert.equal(tools.at(-1)?.content.length, 5_000, "newest stays whole");
-	assert.ok(tools[0].content.startsWith("[tool result cleared"), "oldest is masked");
 });
 
 test("narration-only assistant nodes stay as plain text", () => {

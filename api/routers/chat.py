@@ -38,7 +38,9 @@ def _inject_reasoning(history: list[dict], key: tuple) -> list[dict]:
     out = list(history)
     for m in reversed(out):
         if m.get("role") == "assistant":
-            m["reasoning_content"] = cached  # provider passback requirement
+            # Never overwrite reasoning that came back with a stored wire record:
+            # that message must replay byte-identically or the prefix cache misses.
+            m.setdefault("reasoning_content", cached)  # provider passback requirement
             break
     return out
 
@@ -85,6 +87,11 @@ class ChatRequest(BaseModel):
     assistant_node_id: str | None = None
     parent_node_id: str | None = None
     attachments: list[str] = []
+    # Character budget for the history payload, derived by the client from the
+    # model's context window (lib/chatHistory.budgetForModel). Enforced
+    # server-side now, after stored wire records are substituted, so the
+    # cleared prefix stays stable across turns.
+    budget_chars: int | None = None
     # What the user is looking at, so "explain this" can resolve. Per-turn
     # context only: never persisted with the message.
     view: ViewContext | None = None
@@ -686,7 +693,31 @@ def _do_turn(req: ChatRequest, emit) -> None:
     # so forks never cross-contaminate chain-of-thought passback.
     key: tuple = (req.session_id or req.course_id, req.branch or "")
     try:
-        history = _inject_reasoning(req.history, key)
+        # Swap each turn's client reconstruction for the exact bytes that turn
+        # sent (when recorded), then bound the payload. Both must happen before
+        # the model sees the history: the former is what makes the prompt prefix
+        # byte-identical across turns, the latter keeps an over-budget session
+        # from being re-cut differently on every turn. See agent/history.py.
+        from agent.history import apply_wire_slices, delete_turn_wire, enforce_budget
+        prepared = apply_wire_slices(db, req.session_id, req.history)
+        # AFTER the substitution: the passback patch lands on whichever message
+        # is the last assistant one — a recorded turn's slice replaces the
+        # client copy this used to patch — and a recorded turn needs no patch
+        # (it already carries its own reasoning_content, or never had one).
+        history = prepared.messages
+        if not prepared.last_recorded:
+            history = _inject_reasoning(history, key)
+        # Turn boundaries come from the substitution, not from "every user
+        # message": a recorded turn contains the retry instruction / a steer.
+        history = enforce_budget(history, req.budget_chars,
+                                 turn_starts=prepared.turn_starts)
+        # An edit-and-resend reuses the user node id, so a record still stored
+        # under (turn, answer) belongs to the superseded turn. Regenerate mints a
+        # new answer id, so this leaves the sibling branch's record alone. Drop
+        # it now; a successful turn writes a fresh one at the end, a failed one
+        # leaves nothing to be replayed by mistake.
+        delete_turn_wire(db, req.session_id, req.user_node_id,
+                         req.assistant_node_id)
         attachments = _load_attachments(db, cfg, req.attachments)
         # Carry forward files attached earlier in this same conversation: the
         # model should not have to be re-told, and a follow-up question ("walk me
@@ -716,11 +747,6 @@ def _do_turn(req: ChatRequest, emit) -> None:
                 chat_nodes.set_active_node(db, req.session_id, req.user_node_id)
             except Exception as e:
                 print(f"  [chat] early turn store failed (turn continues): {e!r}", flush=True)
-        try:
-            from agent.chat import load_turn_digest
-            prior = load_turn_digest(db, req.session_id)
-        except Exception:
-            prior = ""
         # Stable per-conversation identity for upstream session affinity:
         # prefer the client's own id, else the server session, else run_turn
         # mints one fresh id for the turn (intra-turn stable only).
@@ -795,9 +821,11 @@ def _do_turn(req: ChatRequest, emit) -> None:
                                         verbose=False, emit=emit_and_flush,
                                         attachments=attachments,
                                         conversation_id=conversation_id,
-                                        prior_context=prior,
                                         view=req.view.model_dump() if req.view else None,
-                                        steering=_drain_steering)
+                                        steering=_drain_steering,
+                                        chat_session_id=req.session_id,
+                                        turn_node_id=req.user_node_id,
+                                        turn_assistant_id=req.assistant_node_id)
         except BaseException:
             _flush_partial(force=True)
             raise

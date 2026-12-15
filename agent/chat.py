@@ -18,8 +18,8 @@ from sync.config import Config
 from sync.db import DB
 
 from .citations import CitationRegistry
-from .context import build_system_prompt
-from .view import render_view_block
+from .context import build_system_prompt, build_turn_context
+from .history import store_turn_wire
 from .tools import execute_tool, tool_schemas
 
 # Rounds of tool calls one turn may take. The old cap of 10 cut real research
@@ -349,8 +349,13 @@ def store_turn_digest(db, session_id: int | None, items: list[dict]) -> None:
 
 
 def load_turn_digest(db, session_id: int | None) -> str:
-    """Prior turns' tool findings, newest last, capped — for injection into
-    the next turn's context. '' when none."""
+    """Prior turns' tool findings, newest last, capped. '' when none.
+
+    NOT injected into the chat prompt any more: history now carries the tool
+    trace itself (web/src/lib/chatHistory.ts + chat_turn_wire replay), so the
+    digest only duplicated it — and, sitting in the system message, changing
+    every turn broke the prompt-prefix cache for the whole conversation.
+    """
     if session_id is None:
         return ""
     rows = db.conn.execute(
@@ -605,9 +610,11 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
              model: str | None = None, history: list[dict] | None = None,
              verbose: bool = True, emit=None, attachments: list[dict] | None = None,
              conversation_id: str | None = None,
-             prior_context: str = "",
              view: dict | None = None,
-             steering=None) -> tuple[str, list[dict]]:
+             steering=None,
+             chat_session_id: int | None = None,
+             turn_node_id: str | None = None,
+             turn_assistant_id: str | None = None) -> tuple[str, list[dict]]:
     """Run one user turn. Returns (final_answer, full_message_history).
 
     emit(event, data) is called for SSE streaming:
@@ -636,12 +643,6 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
             emit("done", {"answer": msg, "model": None, "usage": None})
         return msg, history or []
     system_text = build_system_prompt(cfg, db, course_id)
-    if prior_context:
-        system_text += "\n\n" + prior_context
-    # Appended after everything else on purpose: the prompt's prefix is what an
-    # upstream gateway caches, and this block changes every turn. Returns ""
-    # when there is nothing honest to say about the current view.
-    system_text += render_view_block(cfg, db, view, course_id)
     # Annotated, not inferred: the initializer is all-strings, so Pyright
     # pinned this to list[dict[str, str]] and then rejected the multimodal user
     # message below, whose content is str | list[dict]. The function's own
@@ -650,6 +651,11 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
     messages.extend(_sanitize_history(history or []))
     files = attachments or []
     manifest_block = build_attachment_manifest(files)
+    # Per-turn context (clock + what the user has open) rides with the CURRENT
+    # user message, after the system prompt and the whole transcript. In the
+    # system prompt — even at its end — it would precede the transcript, and a
+    # prefix cache breaks at the first divergent token.
+    turn_block = build_turn_context(cfg, db, course_id, view)
     images = []
     for a in files:
         if a.get("mime_type", "").startswith("image/"):
@@ -660,12 +666,27 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
             images.append({"type": "image_url", "image_url": {
                 "url": f"data:{a['mime_type']};base64,{encoded}",
             }})
+    user_text = user_message + manifest_block + "\n\n" + turn_block
     if images:
-        content: str | list[dict] = [{"type": "text", "text": user_message + manifest_block}]
+        content: str | list[dict] = [{"type": "text", "text": user_text}]
         content.extend(images)
     else:
-        content = user_message + manifest_block
-    messages.append({"role": "user", "content": content})
+        content = user_text
+    # Held by identity: the wire record below slices from this message on, and
+    # _drop_empty_messages may remove messages ahead of it mid-turn (shifting
+    # indices, never this object).
+    user_msg: dict = {"role": "user", "content": content}
+    messages.append(user_msg)
+
+    def _record_wire() -> None:
+        """Persist exactly what this turn put on the wire, keyed by its user
+        node id, so the next turn replays the same bytes (see agent/history.py)."""
+        if chat_session_id is None or not turn_node_id or not turn_assistant_id:
+            return
+        start = next((k for k, m in enumerate(messages) if m is user_msg), None)
+        if start is not None:
+            store_turn_wire(db, chat_session_id, turn_node_id, turn_assistant_id,
+                            messages[start:])
 
     # One stable session for the whole turn: every tool-loop iteration and
     # retry below shares it so the gateway keeps one backend/prompt cache.
@@ -731,12 +752,16 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
                 print("  [model_call] empty answer (budget spent on reasoning) — "
                       "retrying with tools disabled", flush=True)
                 try:
-                    retry_msgs = messages + [{"role": "user", "content": (
+                    # Appended to `messages` itself, so the wire record below
+                    # holds exactly what the retry call sent (a separate list
+                    # would drop this instruction from the replay and diverge
+                    # the prefix on every later turn).
+                    messages.append({"role": "user", "content": (
                         "Your last reply contained no visible text at all. Answer the "
                         "question now in plain prose using what you have already "
-                        "gathered. Do not call any tools.")}]
+                        "gathered. Do not call any tools.")})
                     msg2, usage2 = _model_call(
-                        cfg, retry_msgs, model,
+                        cfg, messages, model,
                         on_token=on_token, on_reasoning=on_reasoning,
                         session_id=session_id, allow_tools=False)
                     got = (msg2.get("content") or "")
@@ -744,6 +769,7 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
                         text = got
                         if msg2.get("reasoning"):
                             msg["reasoning"] = msg2["reasoning"]
+                            msg["reasoning_content"] = msg2.get("reasoning_content") or msg2["reasoning"]
                         usage = usage2 or usage
                 except Exception as e:
                     print(f"  [model_call] forced-answer retry failed: "
@@ -773,8 +799,14 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
             final: dict = {"role": "assistant", "content": text}
             if msg.get("reasoning"):
                 final["reasoning"] = msg["reasoning"]
+                # Both keys, like the tool-call messages: the provider requires
+                # reasoning_content on the passback, and a stored replay has to
+                # carry it from the first write or the message would gain the
+                # key a turn later and break the prefix at that point.
+                final["reasoning_content"] = msg.get("reasoning_content") or msg["reasoning"]
             messages.append(final)
             answer = text
+            _record_wire()
             if emit:
                 emit("done", {
                     "answer": answer,
@@ -815,6 +847,10 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
 
     answer = (f"(stopped: tool-call iteration limit reached after "
               f"{MAX_ITERATIONS} rounds)")
+    # Record the synthetic answer as the turn's final assistant message: a slice
+    # that ends on a tool result replays a malformed sequence next turn.
+    messages.append({"role": "assistant", "content": answer})
+    _record_wire()
     if emit:
         emit("done", {"answer": answer})
     return answer, messages

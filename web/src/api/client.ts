@@ -390,6 +390,9 @@ export async function streamChat(
 	// stream this browser never finishes reading
 	assistantNodeId?: string | null,
 	parentNodeId?: string | null,
+	// History budget in characters, derived from the model's context window.
+	// Enforced server-side so the cleared prefix is stable across turns.
+	budgetChars?: number | null,
 ): Promise<void> {
 	const res = await fetch("/api/chat", {
 		method: "POST",
@@ -410,6 +413,7 @@ export async function streamChat(
 			user_node_id: branch ?? null, // `branch` IS the user node id
 			assistant_node_id: assistantNodeId ?? null,
 			parent_node_id: parentNodeId ?? null,
+			budget_chars: budgetChars ?? null,
 		}),
 		signal,
 	});

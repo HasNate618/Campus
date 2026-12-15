@@ -1420,6 +1420,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			// this turn's reply will use.
 			parentNodeId?: string | null,
 			assistantNodeId?: string | null,
+			budgetChars?: number | null,
 		) => {
 			let assistantId: string | null = null;
 			let assistantActivated = false;
@@ -1725,6 +1726,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				courseId == null ? null : (viewRef.current.get(courseId) ?? null),
 				assistantNodeId ?? null,
 				parentNodeId ?? null,
+				budgetChars ?? null,
 			)
 				.catch(async (err) => {
 					closeThought();
@@ -1880,13 +1882,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				activeNodeId: null,
 			};
 			// Everything the model needs to remember about earlier turns: the tool
-			// calls AND their results, oldest results masked only when the payload
-			// would blow the budget (see lib/chatHistory).
+			// calls AND their results (see lib/chatHistory). The server swaps in the
+			// exact bytes each turn sent and enforces the budget in one batched pass
+			// (agent/history.py) — the budget below only says how much it may keep.
 			const turnModel = resolveTurnModel(session, modelRef.current, modelsRef.current);
 			const history: WireMessage[] = buildHistory(
 				historyNodes(pathFor(session), session.nodes),
-				{ budgetChars: budgetForModel(turnModel ? contexts[turnModel] : undefined) },
 			);
+			const budgetChars = budgetForModel(turnModel ? contexts[turnModel] : undefined);
 
 			const userNodeId = makeUuid();
 			// Both ids exist before the request goes out: the server stores this
@@ -1956,6 +1959,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				activeFor(courseId)?.serverId,
 				parentNodeId,
 				assistantNodeId,
+				budgetChars,
 			);
 			return true;
 		},
@@ -1981,13 +1985,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 			const cutAt = path.findIndex((n) => n.id === parentId);
 			const history: WireMessage[] = buildHistory(
 				historyNodes(cutAt >= 0 ? path.slice(0, cutAt) : path, session.nodes),
-				{
-					budgetChars: budgetForModel(
-						contexts[
-							resolveTurnModel(session, modelRef.current, modelsRef.current) ?? ""
-						],
-					),
-				},
+			);
+			const budgetChars = budgetForModel(
+				contexts[resolveTurnModel(session, modelRef.current, modelsRef.current) ?? ""],
 			);
 			busyRef.current = true;
 			setBusy(true);
@@ -2005,6 +2005,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				// dissolve the answer.
 				userNode.parentId ?? null,
 				makeUuid(),
+				budgetChars,
 			);
 		},
 		[sessions, streamTurn, contexts],
@@ -2036,8 +2037,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 					pathFor(session).filter((n) => n.id !== nodeId && !doomed.has(n.id)),
 					session.nodes,
 				),
-				{ budgetChars: budgetForModel(editableModel ? contexts[editableModel] : undefined) },
 			);
+			const budgetChars = budgetForModel(editableModel ? contexts[editableModel] : undefined);
 			setSessions((ss) =>
 				ss.map((s) => {
 					if (s.id !== sessionId) return s;
@@ -2072,6 +2073,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 				// gets a fresh one, so the replacement turn is stored too.
 				target.parentId ?? null,
 				makeUuid(),
+				budgetChars,
 			);
 		},
 		[sessions, streamTurn, recordDeletions, contexts],

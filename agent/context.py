@@ -230,7 +230,6 @@ def upcoming_events(cfg: Config, db: DB, course_id: int | None, days: int = 7) -
 
 
 def build_system_prompt(cfg: Config, db: DB, course_id: int | None = None) -> str:
-    now = _now(cfg)
     terms = db.conn.execute("SELECT DISTINCT term FROM courses ORDER BY term").fetchall()
     term_str = ", ".join(r["term"] for r in terms) or "none"
 
@@ -301,10 +300,14 @@ Open assignments: {open_asgn} · announcements (14d): {ann}
     else:
         terminal_rule = ""
         decisive_no = 11
-    # ORDER MATTERS for prefix caching (DeepSeek/OpenAI-style): stable content
-    # (identity, rules, scope, memory card) leads; the only tokens that change
-    # per turn (clock, upcoming events) go last. The cache breaks at the first
-    # divergent token, so dynamic content must never precede static content.
+    # ORDER MATTERS for prefix caching (DeepSeek/OpenAI-style): the cache breaks
+    # at the first divergent token, so anything that changes every turn must not
+    # live here at all — it goes in build_turn_context(), which run_turn appends
+    # to the CURRENT user message (after this whole stable prefix, and after the
+    # transcript). This prompt is rebuilt from live DB state every turn, so it is
+    # still current; it just only changes bytes when the DATA changes. Within it,
+    # the slowest-moving sections lead: identity/rules, then scope and the memory
+    # card, then the 7-day upcoming list.
     return f"""You are Campus, a personal course assistant for {institution}.
 You work over synced LMS data (SQLite + files on disk). You do NOT
 have live LMS access — everything you know comes from the harness.
@@ -377,8 +380,8 @@ course directory. Never paste base64 and never hand-build /api/asset URLs.
 ACTIVE TERMS: {term_str}
 
 {scope}{card_text}
-CURRENT TIME: {now.strftime('%A %Y-%m-%d %H:%M %Z')} ({_tz(cfg)})
-TIMEZONE RULE: the CURRENT TIME and every "when" below are in {_tz(cfg)}.
+TIMEZONE RULE: the clock (sent with the user's message) and every "when" below
+are in {_tz(cfg)}.
 All harness timestamps have ALREADY been converted to that zone for you. Treat
 them as local times — do NOT shift them again, do NOT assume they are UTC, and
 do NOT convert them to another zone unless the user asks. When asked what is
@@ -386,3 +389,27 @@ due or when something happens, quote these local values directly.
 UPCOMING (next 7 days):
 {events_str}
 """
+
+
+def build_turn_context(cfg: Config, db: DB, course_id: int | None = None,
+                       view: object = None) -> str:
+    """Per-turn context that rides with the current USER message.
+
+    Everything here changes every turn (the clock, what the user has open). The
+    request's prefix is what an upstream gateway caches, and the system message
+    sits AHEAD of the whole transcript — so a per-turn section placed there (even
+    at its end) invalidates every token after it, which is the entire
+    conversation. Appended to the last user message it costs only its own
+    tokens.
+
+    run_turn persists this block verbatim as part of the turn's wire record, so
+    the next turn replays the same bytes instead of breaking the prefix again.
+    """
+    now = _now(cfg)
+    lines = [
+        "TURN CONTEXT (recomputed each turn — not part of what the user typed)",
+        f"CURRENT TIME: {now.strftime('%A %Y-%m-%d %H:%M %Z')} ({_tz(cfg)})",
+    ]
+    from .view import render_view_block
+    block = "\n".join(lines) + render_view_block(cfg, db, view, course_id)
+    return block

@@ -401,35 +401,37 @@ def test_the_view_block_reaches_the_model(view_cfg, view_db, monkeypatch):
 
     messages = _prompt_for(view_cfg, view_db, monkeypatch, _content_view(fid))
 
-    assert messages[0]["role"] == "system"
-    assert rel in messages[0]["content"]
-    assert "page: 6" in messages[0]["content"]
-    # and the user's own words arrive untouched — the context is separate.
-    # Indexed by role: run_turn appends the assistant reply before returning.
+    # The block rides the USER message (see the position test below); the system
+    # prompt has to stay identical across turns for the prefix cache to hit.
     user_messages = [m for m in messages if m["role"] == "user"]
-    assert user_messages[0]["content"] == "explain this"
+    assert user_messages[0]["content"].startswith("explain this")
+    assert rel in user_messages[0]["content"]
+    assert "page: 6" in user_messages[0]["content"]
+    assert "CURRENT VIEW" not in messages[0]["content"]
 
 
 def test_the_block_is_the_last_thing_in_the_prompt(view_cfg, view_db, monkeypatch):
     """Position, not just presence. The prompt's prefix is what an upstream
-    gateway caches, so per-turn content has to sit at the very end or every
-    turn invalidates the cache from its first divergent token."""
+    gateway caches, so per-turn content must sit after the whole stable prefix
+    — after the system prompt AND the transcript — or every turn invalidates
+    the cache from its first divergent token."""
     rel = "2026F/CS1100A/content/deck.md"
     _deck(view_cfg.data_root, rel, pages=74)
     fid = _add_file(view_db.conn, rel, course_id=1)
 
     messages = _prompt_for(view_cfg, view_db, monkeypatch, _content_view(fid))
-    prompt = messages[0]["content"]
+    # the request's own last message (run_turn appends the reply afterwards)
+    last = [m for m in messages if m["role"] == "user"][-1]
 
-    assert "CURRENT VIEW" in prompt
-    assert prompt.index("CURRENT VIEW") > prompt.index("RULES:")
-    # nothing follows the block: it is the final section of the prompt
-    assert prompt.rstrip().endswith("rather than from memory.")
+    assert "CURRENT VIEW" in last["content"]
+    assert last["content"].index("CURRENT VIEW") > last["content"].index("explain this")
+    # nothing follows the block inside the message: it ends the request
+    assert last["content"].rstrip().endswith("rather than from memory.")
 
 
 def test_without_a_view_the_prompt_carries_none(view_cfg, view_db, monkeypatch):
     messages = _prompt_for(view_cfg, view_db, monkeypatch, None)
-    assert "CURRENT VIEW" not in messages[0]["content"]
+    assert all("CURRENT VIEW" not in m["content"] for m in messages)
 
 
 def test_a_view_for_another_course_never_reaches_the_model(
@@ -442,5 +444,4 @@ def test_a_view_for_another_course_never_reaches_the_model(
     messages = _prompt_for(view_cfg, view_db, monkeypatch,
                            _content_view(fid, course=2), course_id=1)
 
-    assert rel not in messages[0]["content"]
-    assert "CURRENT VIEW" not in messages[0]["content"]
+    assert all("CURRENT VIEW" not in m["content"] for m in messages)
