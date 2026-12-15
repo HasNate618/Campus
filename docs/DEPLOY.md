@@ -47,3 +47,6 @@ WantedBy=timers.target
 the checkout, so a broken commit cannot break the thing that deploys commits.
 The same shape works with a CI job that SSHes in, if you would rather push than
 poll.
+
+With a two-minute poll, a push is live roughly CI time + 2 minutes after it
+lands on the branch the timer watches.
