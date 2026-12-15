@@ -52,3 +52,6 @@ With a two-minute poll, a push is live roughly CI time + 2 minutes after it
 lands on the branch the timer watches.
 
 A deploy that cannot be rolled back is a restart loop with extra steps.
+
+A commit that needs to be live now can say so: `deploy-now` in the subject
+takes the fast path and settles with CI afterwards.
