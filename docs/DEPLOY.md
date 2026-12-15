@@ -50,3 +50,5 @@ poll.
 
 With a two-minute poll, a push is live roughly CI time + 2 minutes after it
 lands on the branch the timer watches.
+
+A deploy that cannot be rolled back is a restart loop with extra steps.
