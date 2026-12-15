@@ -55,3 +55,6 @@ A deploy that cannot be rolled back is a restart loop with extra steps.
 
 A commit that needs to be live now can say so: `deploy-now` in the subject
 takes the fast path and settles with CI afterwards.
+
+With the fast path, a `deploy-now` commit goes live in roughly 20 seconds; an
+ordinary commit waits for CI (about a minute) and then for the next poll.
