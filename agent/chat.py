@@ -581,6 +581,43 @@ def _sanitize_history(history: list[dict]) -> list[dict]:
     return out
 
 
+def _detach_images(result) -> tuple[dict, list[dict]]:
+    """Lift a tool result's attached pictures out into image content parts.
+
+    Tools that read a picture (an image file, a PDF page rendered to pixels)
+    put its base64 under `images`; `run_turn` turns each into an `image_url`
+    content part of a follow-up user message so a multimodal model sees the
+    picture itself — there is no OCR step and no separate vision tool. The
+    result keeps only the small metadata (path/page/mime) in place of the
+    bytes: raw base64 in the tool JSON would be read as text by the model and
+    stored on the client's node.
+    """
+    if not isinstance(result, dict):
+        return result, []
+    images = result.get("images")
+    if not isinstance(images, list) or not images:
+        return result, []
+    parts: list[dict] = []
+    shown: list[dict] = []
+    for im in images:
+        if not isinstance(im, dict):
+            continue
+        b64 = im.get("b64")
+        mime = str(im.get("mime") or "image/png")
+        if not b64:
+            continue
+        parts.append({"type": "image_url",
+                      "image_url": {"url": f"data:{mime};base64,{b64}"}})
+        meta = {k: im[k] for k in ("path", "page", "mime") if im.get(k) is not None}
+        if meta:
+            shown.append(meta)
+    if not parts:
+        return result, []
+    clean = dict(result)
+    clean["images"] = shown
+    return clean, parts
+
+
 def build_attachment_manifest(files: list[dict]) -> str:
     """Prompt block for non-image attachments: paths, never extracted text.
 
@@ -818,6 +855,10 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
 
         # assistant message with tool calls goes into history as-is
         messages.append(msg)
+        # Pictures a tool read this step. They go on a user message AFTER every
+        # tool result (chat completions only accept image parts in user content,
+        # and a tool message with an image_url part is rejected).
+        pending_images: list[dict] = []
         for tc in msg["tool_calls"]:
             name = tc["function"]["name"]
             try:
@@ -829,6 +870,8 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
             if emit:
                 emit("tool_start", {"tool": name, "args": args})
             result = execute_tool(name, args, db, cfg)
+            result, tool_images = _detach_images(result)
+            pending_images.extend(tool_images)
             new_cites = citations.register_from_tool(name, result, args)
             for cite in new_cites:
                 if emit:
@@ -844,6 +887,13 @@ def run_turn(cfg: Config, db: DB, user_message: str, course_id: int | None = Non
                 "tool_call_id": tc["id"],
                 "content": content,
             })
+        if pending_images:
+            messages.append({"role": "user", "content": [
+                {"type": "text", "text": (
+                    "(The tool result above included picture(s); they are attached "
+                    "here. You can see them directly — use what you see.)")},
+                *pending_images,
+            ]})
 
     answer = (f"(stopped: tool-call iteration limit reached after "
               f"{MAX_ITERATIONS} rounds)")

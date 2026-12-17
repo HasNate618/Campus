@@ -73,6 +73,21 @@ notes. No external calendar required as primary.
 - web search/read via a pluggable MCP tool
 - Future MCPs pluggable; **no LMS MCP** — everything comes from synced data
 
+### Viewing images
+
+A picture reaches a multimodal model as a picture, not as OCR text: there is no
+OCR step and no separate vision tool. `content_read_file` on an image file
+(PNG/JPG) returns the bytes for the harness to attach, and reading a PDF page
+(`pages="4"`, or `as_image=true` on a slide deck's `.md` for its `.pdf` twin)
+renders that page to PNG (`agent/images.py`). `run_turn` lifts the base64 out
+of the tool result into an `image_url` content part on a follow-up user message
+right after the tool result, so the model looks at the pixels itself. Raw
+base64 never enters the tool message text or the stored node; the wire record
+keeps the image part, so a replay stays byte-identical for the prompt cache.
+Renders are capped (4 pages per call, longest side 1568 px), and the history
+budget charges a picture as a fixed token estimate rather than its base64
+length.
+
 ### Inline references
 
 Two kinds, split by what they point at:

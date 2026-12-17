@@ -420,6 +420,14 @@ class CitationRegistry:
                 )
                 if cite:
                     out.append(cite)
+            # A picture read has no page markers to segment by: each rendered
+            # page is its own source, so a statement about page 5 cites page 5
+            # rather than the page the range happened to start on.
+            for im in result.get("images") or []:
+                if isinstance(im, dict) and im.get("page"):
+                    cite = self.register(ref, excerpt="", page=int(im["page"]))
+                    if cite and cite not in out:
+                        out.append(cite)
 
         elif tool == "content_grep":
             for m in result.get("matches") or []:

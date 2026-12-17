@@ -455,6 +455,81 @@ def _suggest_paths(db: DB, requested: Path, limit: int = 3) -> list[str]:
         return []
 
 
+def _image_result(full: Path, rel: str, mime: str, note_extra: str = "") -> dict:
+    """One picture file, read as a picture.
+
+    The bytes are base64'd under `images[0].b64`; `run_turn` lifts them out into
+    an image_url content part (the raw base64 never goes into the tool message
+    text or the client's stored node). `content` stays an empty string so the
+    normal read fields remain the same shape.
+    """
+    from agent.images import encode_image
+    try:
+        raw = full.read_bytes()
+    except OSError as e:
+        return {"error": f"cannot read {rel}: {e}"}
+    enc_mime, b64 = encode_image(raw, mime)
+    note = (f"this is an image ({enc_mime}, {len(raw)} bytes) — the picture itself "
+            f"is attached to this turn; you can see it directly")
+    if note_extra:
+        note = f"{note_extra}; {note}"
+    return {"path": rel, "kind": "image", "mime": enc_mime, "bytes": len(raw),
+            "note": note, "content": "",
+            "images": [{"path": rel, "mime": enc_mime, "b64": b64}]}
+
+
+def _pdf_pages_as_images(pdf: Path, rel: str, args: dict, max_pages: int) -> dict:
+    """Render requested PDF pages to PNG and attach them to the turn.
+
+    Bounded two ways: at most `max_pages` pages per call (with a note naming
+    the next range) and the encoding side downscales an oversized render. The
+    page-range syntax matches the pages= reader, so the model does not have to
+    learn a second address scheme.
+    """
+    from agent.images import encode_image, page_count, render_pdf_pages
+    try:
+        total = page_count(pdf)
+    except ImportError:
+        return {"error": "PDF page rendering is unavailable in this environment "
+                         "(PyMuPDF is not installed)"}
+    except Exception as e:
+        return {"error": f"cannot open PDF {rel}: {e}"}
+    if total < 1:
+        return {"error": f"{rel} has no pages"}
+    if args.get("pages") is None:
+        start = end = 1
+    else:
+        try:
+            start, end = parse_pages(args.get("pages"))
+        except ValueError as e:
+            return {"error": str(e)}
+    if start > total:
+        return {"error": f"page {start} does not exist — {rel} has {total} pages",
+                "pagesInFile": total}
+    end = min(end, total)
+    capped = end - start + 1 > max_pages
+    if capped:
+        end = start + max_pages - 1
+    try:
+        rendered = render_pdf_pages(pdf, list(range(start, end + 1)))
+    except Exception as e:
+        return {"error": f"could not render {rel}: {e}"}
+    images: list[dict] = []
+    for pno, png in rendered:
+        enc_mime, b64 = encode_image(png, "image/png")
+        images.append({"path": rel, "page": pno, "mime": enc_mime, "b64": b64})
+    if not images:
+        return {"error": f"nothing rendered from {rel} for pages {start}-{end}"}
+    note = (f"pages {start}-{end} of {total} rendered as pictures and attached to "
+            f"this turn — you can see them directly")
+    if capped:
+        note += (f"; at most {max_pages} pages per call — ask for "
+                 f'pages: "{end + 1}-{min(total, end + max_pages)}" to see more')
+    return {"path": rel, "pageStart": start, "pageEnd": end, "pagesInFile": total,
+            "currentPage": start, "offset": 0, "note": note, "content": "",
+            "images": images}
+
+
 def content_read_file(db: DB, cfg: Config, args: dict) -> dict:
     path = Path(args.get("path", ""))
     root = Path(cfg.data_root).resolve()
@@ -524,6 +599,35 @@ def content_read_file(db: DB, cfg: Config, args: dict) -> dict:
                 err["did_you_mean"] = suggestions
                 err["note"] = "use one of did_you_mean verbatim"
             return err
+    # ── pictures: the pixels are the content ────────────────────────────
+    # Text-mode reads of an image returned binary noise, and a model that was
+    # told "you can't read images" gave up on diagrams. The bytes ride out of
+    # here as an image part instead (see agent/images.py).
+    from agent.images import MAX_PAGES, image_mime
+    mime = image_mime(full)
+    if mime:
+        if not full.exists():
+            err = {"error": f"file missing: {path}"}
+            suggestions = _suggest_paths(db, path)
+            if suggestions:
+                err["did_you_mean"] = suggestions
+                err["note"] = "use one of did_you_mean verbatim"
+            return err
+        extra = (f"served from the canonical copy of this document "
+                 f"(requested {requested})" if requested else "")
+        return _image_result(full, str(path), mime, extra)
+    # A PDF is pages of pictures as far as the model is concerned: there are no
+    # `<!-- page N -->` markers to read, the bytes are binary, and a diagram or
+    # a scan only exists as pixels. Render the requested page(s) to PNG and
+    # attach them. A slide-deck .md whose PDF twin sits beside it renders its
+    # page when the caller asks with as_image.
+    as_image = bool(args.get("as_image"))
+    if as_image or full.suffix.lower() == ".pdf":
+        target = full if full.suffix.lower() == ".pdf" else full.with_suffix(".pdf")
+        if not target.exists():
+            return {"error": (f"no PDF to render as an image for {path} — "
+                              f"as_image needs the file or its .pdf twin")}
+        return _pdf_pages_as_images(target, str(path), args, MAX_PAGES)
     if args.get("pages") is not None:
         from agent.citations import (
             bound_pages, lines_for_pages, page_at_line, pages_in_file, read_window)
@@ -700,6 +804,12 @@ def extract_file(db: DB | None, cfg: Config, args: dict) -> dict:
         return {"error": "path must be under data_root"}
     if not full.is_file():
         return {"error": f"file missing: {rel}"}
+    # An uploaded picture has no text to extract — hand it over as a picture so
+    # the model can look at it instead of being told it is unreadable.
+    from agent.images import image_mime
+    _mime = image_mime(full)
+    if _mime:
+        return _image_result(full, rel, _mime)
     text = extract_to_text(full)
     if text is None:
         return {"error": "no text extractable"}
@@ -1323,17 +1433,18 @@ TOOLS = {
     ),
     "content_read_file": _tool(
         "content_read_file",
-        "Read a text/markdown file from the synced corpus. Path is relative to data_root (e.g. '2026F/CS1100A/content/Course Overview/CS1100 2026 outline.md'). For lecture decks and PDF-derived files, address content by PAGE: pass pages=\"57\" or pages=\"57-60\". The result reports pagesInFile, pageStart/pageEnd, and — when the byte budget cuts a range — a note naming the exact pages to continue with. Use offset/limit (default 200 lines, max 1000) for files with no pages (no pagesInFile in the result). pages wins if both are given. Binary files (.pdf/.doc attachments) auto-fall-back to their extracted .md sibling when one exists; raw binaries return bytes (not useful). Extraction status: processed=1 means extraction was attempted, not that text exists — for a .pdf, prefer the .md sibling or course_map's extracted flag.",
+        "Read a text/markdown file or a picture from the synced corpus. Path is relative to data_root (e.g. '2026F/CS1100A/content/Course Overview/CS1100 2026 outline.md'). For lecture decks and PDF-derived files, address content by PAGE: pass pages=\"57\" or pages=\"57-60\". The result reports pagesInFile, pageStart/pageEnd, and — when the byte budget cuts a range — a note naming the exact pages to continue with. Use offset/limit (default 200 lines, max 1000) for files with no pages (no pagesInFile in the result). pages wins if both are given. Pictures: an image file (PNG/JPG) is returned as the picture itself, and a PDF's pages=\"4\" renders that page as a picture — both are attached to your context, so you can see them directly. On a slide-deck .md whose .pdf twin exists, add as_image=true to render the requested pages as pictures instead of text. Binary files (.pdf/.doc attachments) auto-fall-back to their extracted .md sibling when one exists.",
         content_read_file,
         required=["path"],
         path={"type": "string"},
         pages={"type": "string", "description": "page or range, e.g. '57' or '57-60'"},
         offset={"type": "integer", "description": "line offset"},
         limit={"type": "integer", "description": "max lines to return"},
+        as_image={"type": "boolean", "description": "render the PDF (or a deck .md's .pdf twin) page(s) as pictures instead of text"},
     ),
     "extract_file": _tool(
         "extract_file",
-        "Extract text from a stored file that content_read_file cannot read as text — a raw PDF, DOCX, or DOC upload. Path is relative to data_root (an attachment's manifest line gives it, e.g. '2026F/CS1100A/uploads/abc-slides.pdf'). Read-only and bounded: returns the text (truncated=true past the read budget) or an error when nothing is extractable (images, archives, unknown formats). Prefer content_read_file for text/markdown the corpus already holds.",
+        "Extract text from a stored file that content_read_file cannot read as text — a raw PDF, DOCX, or DOC upload. Path is relative to data_root (an attachment's manifest line gives it, e.g. '2026F/CS1100A/uploads/abc-slides.pdf'). Read-only and bounded: returns the text (truncated=true past the read budget) or an error when nothing is extractable (archives, unknown formats). An image file is returned as the picture itself. For a PDF whose text is thin (diagrams, scans), read the pages as pictures with content_read_file(path=..., pages=\"4\") instead. Prefer content_read_file for text/markdown the corpus already holds.",
         extract_file,
         required=["path"],
         path={"type": "string", "description": "path relative to data_root"},

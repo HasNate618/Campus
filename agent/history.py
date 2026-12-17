@@ -205,12 +205,26 @@ def apply_wire_slices(db, session_id: int | None,
     return PreparedHistory(out, turn_starts, last_recorded)
 
 
+# What one attached picture is charged against the budget. Providers price an
+# image by its dimensions (~1-2k tokens), not by the length of its base64 — and
+# counting the base64 would make one rendered page look like half a million
+# characters of history and drop every other turn.
+IMAGE_PART_CHARS = 6_000
+
+
 def _size(msg: dict) -> int:
     c = msg.get("content")
     if isinstance(c, str):
         n = len(c)
     elif c is None:
         n = 0
+    elif isinstance(c, list):
+        n = 0
+        for part in c:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                n += IMAGE_PART_CHARS
+            else:
+                n += len(json.dumps(part, default=str))
     else:
         n = len(json.dumps(c, default=str))
     # Replayed assistant messages carry their chain-of-thought too (the

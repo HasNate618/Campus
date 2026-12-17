@@ -357,6 +357,13 @@ RULES:
    in one call. Prefer ONE targeted call over repeated greps or paginated
    re-reads. Never re-read a file or re-grep content you already have in
    context.
+8b. You can SEE pictures — use it whenever text is thin or missing (a diagram,
+   a mockup, a scanned page). content_read_file on an image file (PNG/JPG)
+   attaches the picture itself to your context; on a PDF, pages="4" renders that
+   page as a picture (on a slide deck's .md, add as_image=true to render the
+   page from its .pdf twin). Look at the attached image and answer from what
+   you see: never say you cannot read images, never try to OCR them or look for
+   an OCR tool, and never ask the user to describe a diagram you can view.
 9. Start with course_map to see the whole course structure (modules, topics,
    files, extraction status) before reading or grepping — it tells you where
    the real content is and avoids blind reads.
