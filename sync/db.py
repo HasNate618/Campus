@@ -105,8 +105,27 @@ class DB:
                 file_id   INTEGER,
                 size      INTEGER,
                 sha256    TEXT,
+                etag      TEXT,
+                last_modified TEXT,
                 synced_at TEXT NOT NULL DEFAULT (datetime('now'))
             )""")
+        # Freshness tracking: the LMS's own change signals (LastModifiedDate on
+        # the content tree, HTTP validators on enforced URLs) plus the
+        # missing-in-LMS stamp. Added after the tables shipped, so existing DBs
+        # need ALTERs.
+        ncols = {r[1] for r in self.conn.execute("PRAGMA table_info(content_nodes)")}
+        for col in ("lms_modified_at", "lms_seen_at", "media_lms_modified_at",
+                    "missing_since"):
+            if col not in ncols:
+                self.conn.execute(f"ALTER TABLE content_nodes ADD COLUMN {col} TEXT")
+        fcols = {r[1] for r in self.conn.execute("PRAGMA table_info(files)")}
+        if "missing_since" not in fcols:
+            self.conn.execute("ALTER TABLE files ADD COLUMN missing_since TEXT")
+        lcols = {r[1] for r in self.conn.execute("PRAGMA table_info(lms_files)")}
+        for col in ("etag", "last_modified"):
+            if col not in lcols:
+                self.conn.execute(f"ALTER TABLE lms_files ADD COLUMN {col} TEXT")
+        self.conn.commit()
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS chat_attachments (
                 id TEXT PRIMARY KEY,
@@ -216,7 +235,12 @@ class DB:
     # ── content_nodes ───────────────────────────────────────────────────
     def upsert_content_node(self, course_id: int, node: dict) -> int:
         """node keys: brightspace_id, node_type, topic_type, title, description,
-        url, due_at, is_hidden, is_locked, sort_order, parent_brightspace_id"""
+        url, due_at, is_hidden, is_locked, sort_order, parent_brightspace_id,
+        and optionally lms_modified_at / lms_seen_at.
+
+        lms_modified_at is COALESCEd so a walk that could not confirm a file
+        (download failed) leaves the previous timestamp in place for a retry.
+        lms_seen_at being present always clears missing_since."""
         parent_id = None
         if node.get("parent_brightspace_id"):
             row = self.conn.execute(
@@ -228,26 +252,150 @@ class DB:
         self.conn.execute(
             """INSERT INTO content_nodes
                (course_id, parent_id, brightspace_id, node_type, topic_type, title,
-                description, url, due_at, is_hidden, is_locked, sort_order)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                description, url, due_at, is_hidden, is_locked, sort_order,
+                lms_modified_at, lms_seen_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(course_id, brightspace_id) DO UPDATE SET
                  parent_id=excluded.parent_id, node_type=excluded.node_type,
                  topic_type=excluded.topic_type, title=excluded.title,
                  description=excluded.description, url=excluded.url,
                  due_at=excluded.due_at, is_hidden=excluded.is_hidden,
                  is_locked=excluded.is_locked, sort_order=excluded.sort_order,
+                 lms_modified_at=COALESCE(excluded.lms_modified_at,
+                                          content_nodes.lms_modified_at),
+                 lms_seen_at=COALESCE(excluded.lms_seen_at,
+                                      content_nodes.lms_seen_at),
+                 missing_since=CASE WHEN excluded.lms_seen_at IS NOT NULL
+                                    THEN NULL ELSE content_nodes.missing_since END,
                  updated_at=datetime('now')""",
             (course_id, parent_id, node["brightspace_id"], node["node_type"],
              node.get("topic_type"), node["title"], node.get("description"),
              node.get("url"), node.get("due_at"),
              int(node.get("is_hidden", False)), int(node.get("is_locked", False)),
-             node.get("sort_order", 0)),
+             node.get("sort_order", 0),
+             node.get("lms_modified_at"), node.get("lms_seen_at")),
         )
         self.conn.commit()
         return self.conn.execute(
             "SELECT id FROM content_nodes WHERE course_id=? AND brightspace_id=?",
             (course_id, node["brightspace_id"]),
         ).fetchone()["id"]
+
+    def content_node_state(self, course_id: int, bs_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            """SELECT id, lms_modified_at, lms_seen_at, media_lms_modified_at,
+                      missing_since
+               FROM content_nodes WHERE course_id=? AND brightspace_id=?""",
+            (course_id, bs_id)).fetchone()
+
+    def mark_content_node_fetched(self, course_id: int, bs_id: int,
+                                  lms_modified_at: str | None) -> None:
+        """Record that the node's file is now confirmed current for this LMS
+        timestamp, and clear any stale missing flag."""
+        self.conn.execute(
+            """UPDATE content_nodes
+               SET lms_modified_at=?, missing_since=NULL, updated_at=datetime('now')
+               WHERE course_id=? AND brightspace_id=?""",
+            (lms_modified_at, course_id, bs_id))
+        self.conn.commit()
+
+    def mark_content_node_media_synced(self, node_id: int,
+                                       lms_modified_at: str | None) -> None:
+        self.conn.execute(
+            "UPDATE content_nodes SET media_lms_modified_at=? WHERE id=?",
+            (lms_modified_at, node_id))
+        self.conn.commit()
+
+    def mark_missing_content_nodes(self, course_id: int, seen_bs_ids: set[int],
+                                   now: str) -> int:
+        """Flag nodes the LMS tree listed before and did not list in this
+        complete walk. Only nodes that came from an actual tree walk
+        (lms_seen_at IS NOT NULL) participate; synthetic module-media nodes are
+        reconciled by their module. Descendants of a missing node (including
+        synthetic children) are flagged too. Returns the number newly flagged."""
+        rows = self.conn.execute(
+            """SELECT id, brightspace_id FROM content_nodes
+               WHERE course_id=? AND lms_seen_at IS NOT NULL
+                 AND missing_since IS NULL""",
+            (course_id,)).fetchall()
+        gone = [r for r in rows if r["brightspace_id"] not in seen_bs_ids]
+        if not gone:
+            return 0
+        frontier = [r["id"] for r in gone]
+        self.conn.executemany(
+            "UPDATE content_nodes SET missing_since=? WHERE id=? AND missing_since IS NULL",
+            [(now, i) for i in frontier])
+        marked = len(frontier)
+        # cascade to children (real subtopics and synthetic module-media nodes)
+        while frontier:
+            qs = ",".join("?" for _ in frontier)
+            kids = self.conn.execute(
+                f"""SELECT id FROM content_nodes
+                    WHERE parent_id IN ({qs}) AND missing_since IS NULL""",
+                frontier).fetchall()
+            frontier = [r["id"] for r in kids]
+            if frontier:
+                self.conn.executemany(
+                    "UPDATE content_nodes SET missing_since=? WHERE id=?",
+                    [(now, i) for i in frontier])
+                marked += len(frontier)
+        self.conn.commit()
+        return marked
+
+    def refresh_file_missing_flags(self, course_id: int, now: str) -> int:
+        """Derive files.missing_since from the nodes they are attached to.
+
+        A file is missing when every node it is attached to (content_node_id
+        and/or file_topics links) is missing. Files with no node attachment are
+        left to their own source's reconciliation (embedded, attachments)."""
+        rows = self.conn.execute(
+            """SELECT f.id, f.missing_since,
+                      (SELECT COUNT(*) FROM content_nodes cn
+                        WHERE cn.id = f.content_node_id) AS has_parent,
+                      (SELECT COUNT(*) FROM content_nodes cn
+                        WHERE cn.id = f.content_node_id
+                          AND cn.missing_since IS NULL) AS current_parent,
+                      (SELECT COUNT(*) FROM file_topics ft
+                         JOIN content_nodes cn ON cn.id = ft.topic_id
+                        WHERE ft.file_id = f.id) AS n_topics,
+                      (SELECT COUNT(*) FROM file_topics ft
+                         JOIN content_nodes cn ON cn.id = ft.topic_id
+                        WHERE ft.file_id = f.id
+                          AND cn.missing_since IS NULL) AS current_topics
+               FROM files f WHERE f.course_id=?""", (course_id,)).fetchall()
+        changed = 0
+        for r in rows:
+            attached = bool(r["has_parent"] or r["n_topics"])
+            if not attached:
+                continue
+            all_missing = (
+                (r["has_parent"] == 0 or r["current_parent"] == 0)
+                and (r["n_topics"] == 0 or r["current_topics"] == 0)
+                and (r["has_parent"] > 0 or r["n_topics"] > 0)
+            )
+            want = now if all_missing else None
+            if want != r["missing_since"]:
+                self.conn.execute(
+                    "UPDATE files SET missing_since=? WHERE id=?", (want, r["id"]))
+                changed += 1
+        self.conn.commit()
+        return changed
+
+    def set_file_missing_by_path(self, path: str, missing: bool, now: str) -> None:
+        self.conn.execute(
+            """UPDATE files SET missing_since=CASE WHEN ? THEN ? ELSE NULL END
+               WHERE path=?""",
+            (int(missing), now, path))
+        self.conn.commit()
+
+    def update_file_meta(self, path: str, sha256: str | None, size: int | None) -> None:
+        """Bookkeeping for an in-place rewrite (sync_embedded's link rewrite):
+        the bytes on disk changed, the LMS content did not, so processed and
+        change deltas stay untouched."""
+        self.conn.execute(
+            "UPDATE files SET sha256=?, size=?, synced_at=datetime('now') WHERE path=?",
+            (sha256, size, path))
+        self.conn.commit()
 
     # ── files ───────────────────────────────────────────────────────────
     def upsert_file(self, course_id: int | None, path: str, kind: str,
@@ -355,14 +503,26 @@ class DB:
             "SELECT file_id, size FROM lms_files WHERE path=?", (path,)).fetchone()
         return (row["file_id"], row["size"]) if row else (None, None)
 
-    def record_lms_file(self, path: str, file_id, size, sha256: str | None = None) -> None:
+    def lms_file_state_full(self, path: str) -> sqlite3.Row | None:
+        """Everything the LMS told us about the file at `path`: file_id, size,
+        sha256 and the HTTP validators (etag / last_modified)."""
+        return self.conn.execute(
+            """SELECT file_id, size, sha256, etag, last_modified
+               FROM lms_files WHERE path=?""", (path,)).fetchone()
+
+    def record_lms_file(self, path: str, file_id, size, sha256: str | None = None,
+                        etag: str | None = None,
+                        last_modified: str | None = None) -> None:
         self.conn.execute(
-            """INSERT INTO lms_files (path, file_id, size, sha256, synced_at)
-               VALUES (?,?,?,?, datetime('now'))
+            """INSERT INTO lms_files (path, file_id, size, sha256, etag, last_modified,
+                                     synced_at)
+               VALUES (?,?,?,?,?,?, datetime('now'))
                ON CONFLICT(path) DO UPDATE SET
                  file_id=excluded.file_id, size=excluded.size,
-                 sha256=excluded.sha256, synced_at=excluded.synced_at""",
-            (path, file_id, size, sha256))
+                 sha256=excluded.sha256, etag=excluded.etag,
+                 last_modified=excluded.last_modified,
+                 synced_at=excluded.synced_at""",
+            (path, file_id, size, sha256, etag, last_modified))
         self.conn.commit()
 
     def upsert_assignment(self, course_id: int, a: dict) -> tuple[int, bool]:

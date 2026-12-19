@@ -145,6 +145,10 @@ CREATE TABLE IF NOT EXISTS content_nodes (
     is_hidden       INTEGER NOT NULL DEFAULT 0,
     is_locked       INTEGER NOT NULL DEFAULT 0,
     sort_order      INTEGER NOT NULL DEFAULT 0,
+    lms_modified_at TEXT,                                -- LastModifiedDate the LMS reported (confirmed current)
+    lms_seen_at     TEXT,                                -- last tree walk that listed this node (NULL = synthetic)
+    media_lms_modified_at TEXT,                          -- module LastModifiedDate when its media were last checked
+    missing_since   TEXT,                                -- absent from a complete walk since; NULL = still in LMS
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (course_id, brightspace_id)
@@ -164,6 +168,7 @@ CREATE TABLE IF NOT EXISTS files (
     size        INTEGER,
     synced_at   TEXT,
     processed   INTEGER NOT NULL DEFAULT 0,              -- 1 = markdown extracted/indexed
+    missing_since TEXT,                                  -- no longer in the LMS; kept on disk and in the index
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
