@@ -898,11 +898,57 @@ class SyncEngine:
             log.warning("linked file fetch failed (%s): %s", href[:70], exc)
             return None
 
+    def _head_linked_file(self, href: str) -> dict | None:
+        """HTTP validators for a quickLink attachment href (session-cookie
+        HEAD, following the redirect to the enforced URL). None on any guard
+        failure, non-200 or missing validators — callers fall back to GET."""
+        import urllib.parse as _up
+
+        host = (_up.urlparse(href).hostname or "").lower()
+        allowed = [h.lower() for h in (getattr(self.cfg, "brightspace_hosts", ()) or ())]
+        if not host or (allowed and not any(host == h or host.endswith("." + h) for h in allowed)):
+            return None
+        cookie_file = Path(str(self.cfg.token_dir)) / "cookies.json"
+        if not cookie_file.exists():
+            return None
+        try:
+            data = json.loads(cookie_file.read_text())
+        except Exception:
+            return None
+
+        def _matches(domain: str) -> bool:
+            d = (domain or "").lstrip(".").lower()
+            return bool(d) and (host == d or host.endswith("." + d))
+
+        jar = {c["name"]: c["value"] for c in data.get("cookies", [])
+               if _matches(c.get("domain", ""))}
+        if not jar:
+            return None
+        try:
+            r = httpx.head(href, cookies=jar, follow_redirects=True, timeout=30)
+        except Exception:
+            return None
+        if r.status_code != 200:
+            return None
+        etag = r.headers.get("etag")
+        last_modified = r.headers.get("last-modified")
+        cl = r.headers.get("content-length")
+        size = int(cl) if cl and cl.isdigit() else None
+        if not etag and not (last_modified and size is not None):
+            return None
+        return {"etag": etag, "last_modified": last_modified, "size": size}
+
     def _download_assignment_attachments(self, course_id: int, org_unit: int, folder_id: int,
                                          folder_name: str, attachments: list,
                                          course_dir: Path) -> None:
         """Download dropbox folder attachments into Assignments/<name>/ and
-        stamp each entry with its local asset path."""
+        stamp each entry with its local asset path.
+
+        Freshness: real attachments carry FileId + Size in the folder payload,
+        compared against the lms_files record for the local path; quickLink
+        attachments carry no size, so their enforced URL is HEADed and its
+        ETag / Last-Modified + size compared. A mismatch, missing record or
+        missing validators means fetch (and sha-compare)."""
         if not attachments:
             return
         adir = course_dir / "Assignments" / _safe_name(folder_name)
@@ -911,7 +957,25 @@ class SyncEngine:
             fname = _safe_name(at.get("FileName") or at.get("LinkName")
                                or f"attachment-{at.get('FileId') or at.get('LinkId')}")
             dest = adir / fname
-            if not (dest.exists() and dest.stat().st_size > 0):
+            rel = dest.relative_to(course_dir).as_posix()
+            local = f"{course_dir.parent.name}/{course_dir.name}/{rel}"
+            exists = dest.exists() and dest.stat().st_size > 0
+            remote_id = (at.get("FileId") if at.get("FileId") is not None
+                         else at.get("LinkId"))
+            remote_size = at.get("Size")
+            validators: dict | None = None
+            need_fetch = not exists
+            if not need_fetch:
+                if at.get("FileId") is not None:
+                    st = self.db.lms_file_state_full(local)
+                    id_ok = st is not None and str(st["file_id"]) == str(remote_id)
+                    size_ok = (remote_size is None or st is None
+                               or st["size"] == remote_size)
+                    need_fetch = not (id_ok and size_ok)
+                elif at.get("Href"):
+                    validators = self._head_linked_file(str(at["Href"]))
+                    need_fetch = not self._remote_unchanged(local, validators)
+            if need_fetch:
                 body: bytes | None = None
                 try:
                     if at.get("Href"):
@@ -928,13 +992,17 @@ class SyncEngine:
                 if body:
                     dest.write_bytes(body)
                     self._maybe_convert_office(dest)
+                    self.db.record_lms_file(
+                        local, remote_id, len(body),
+                        hashlib.sha256(body).hexdigest(),
+                        etag=(validators or {}).get("etag"),
+                        last_modified=(validators or {}).get("last_modified"))
             if not dest.exists() or dest.stat().st_size == 0:
                 # Not a downloadable file (an external link, or a fetch that
                 # failed): keep the entry so the UI can still offer the link.
                 continue
             if dest.exists() and dest.stat().st_size > 0:
-                rel = dest.relative_to(course_dir).as_posix()
-                at["local"] = f"{course_dir.parent.name}/{course_dir.name}/{rel}"
+                at["local"] = local
                 # register with the corpus so extraction + the AI's file tools
                 # treat it like content (kind='assignment', source='brightspace')
                 try:
@@ -1024,7 +1092,8 @@ class SyncEngine:
                 }
                 local = self._save_submission_file(
                     course_id, org_unit, folder_id, folder_name, course_dir,
-                    None, f.get("FileId"), "feedback", entry["FileName"])
+                    None, f.get("FileId"), "feedback", entry["FileName"],
+                    expected_size=f.get("Size"))
                 if local:
                     entry["local"] = local
                 fb_files.append(entry)
@@ -1089,9 +1158,12 @@ class SyncEngine:
         # then no longer matches what the LMS holds. Compare the LMS's own
         # (FileId, Size) against what we recorded for this path; a mismatch —
         # or no record at all — means fetch it again.
-        known_id, _known_size = self.db.lms_file_state(local)
+        known_id, known_size = self.db.lms_file_state(local)
+        size_ok = (expected_size is None or known_size is None
+                   or int(known_size) == int(expected_size))
         already_current = (
             dest.exists() and dest.stat().st_size > 0 and known_id == file_id
+            and size_ok
         )
         if not already_current:
             if submission_id is None:
@@ -1200,6 +1272,16 @@ class SyncEngine:
                     "Href": la.get("Href"),
                 })
             attachments_known = "Attachments" in f or "LinkAttachments" in f
+            prev_row = self.db.conn.execute(
+                "SELECT attachments_json FROM assignments "
+                "WHERE course_id=? AND brightspace_folder_id=?",
+                (course_id, f.get("Id"))).fetchone()
+            old_atts: list = []
+            if prev_row and prev_row["attachments_json"]:
+                try:
+                    old_atts = json.loads(prev_row["attachments_json"]) or []
+                except Exception:
+                    old_atts = []
             if not attachments:
                 # The folder LIST sometimes comes back without Attachments even
                 # though the folder has them — ECE 4436A's Assignment 03 shows
@@ -1218,6 +1300,23 @@ class SyncEngine:
             if attachments:
                 self._download_assignment_attachments(course_id, org_unit, f.get("Id"), f.get("Name"),
                                                       attachments, course_dir)
+            # Attachments the folder no longer lists are flagged missing on
+            # their previously recorded local path (kept on disk, never deleted).
+            if attachments_known:
+                def _att_key(a: dict):
+                    return a.get("FileId") or a.get("LinkId") or a.get("FileName")
+                old_by_key = {_att_key(a): a["local"] for a in old_atts
+                              if isinstance(a, dict) and a.get("local")}
+                new_locals = {a["local"] for a in attachments if a.get("local")}
+                new_keys = {_att_key(a) for a in attachments}
+                now_iso = datetime.datetime.now().isoformat(timespec="seconds")
+                for k, old_local in old_by_key.items():
+                    if old_local in new_locals:
+                        self.db.set_file_missing_by_path(old_local, False, now_iso)
+                    elif k not in new_keys:
+                        self.db.set_file_missing_by_path(old_local, True, now_iso)
+                for new_local in new_locals:
+                    self.db.set_file_missing_by_path(new_local, False, now_iso)
             submissions_json, submissions_error = self._sync_folder_submissions(
                 course_id, org_unit, f.get("Id"), f.get("Name") or "Assignment", course_dir)
             availability = f.get("Availability") or None
