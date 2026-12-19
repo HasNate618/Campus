@@ -394,13 +394,74 @@ class SyncEngine:
     # ── embedded resources (PDFs linked inside content HTML) ─────────────
     EMBEDDED_EXTS = (".pdf", ".ppt", ".pptx", ".doc", ".docx", ".xlsx", ".xls", ".zip")
 
+    def _head_validators(self, url: str, headers: dict) -> dict | None:
+        """HEAD an enforced content URL and return its change validators.
+
+        Returns None when the response cannot be trusted as a freshness check
+        (network error, non-200, HTML login interstitial, or no ETag /
+        Last-Modified / Content-Length). Callers then fall back to downloading
+        the body and sha-comparing."""
+        try:
+            r = httpx.head(url, headers=headers, follow_redirects=True, timeout=30)
+        except Exception:
+            return None
+        if r.status_code != 200:
+            return None
+        ctype = (r.headers.get("content-type") or "").lower()
+        if "html" in ctype:
+            return None
+        etag = r.headers.get("etag")
+        last_modified = r.headers.get("last-modified")
+        cl = r.headers.get("content-length")
+        size = int(cl) if cl and cl.isdigit() else None
+        if not etag and not (last_modified and size is not None):
+            return None
+        return {"etag": etag, "last_modified": last_modified, "size": size}
+
+    def _remote_unchanged(self, rel: str, validators: dict | None) -> bool:
+        """True when the stored lms_files record matches these HTTP
+        validators: the bytes at `rel` need no re-download. A weak match (only
+        ETag present) is trusted; missing validators always mean 'not known to
+        be unchanged'."""
+        if not validators:
+            return False
+        st = self.db.lms_file_state_full(rel)
+        if st is None:
+            return False
+        if validators.get("etag") and st["etag"] == validators["etag"]:
+            return True
+        if (validators.get("last_modified") and st["last_modified"]
+                and validators["last_modified"] == st["last_modified"]
+                and validators.get("size") is not None
+                and validators["size"] == st["size"]):
+            return True
+        return False
+
+    def _reconcile_node_embedded(self, node_id: int, html_rel: str,
+                                 referenced: set[str], now: str) -> None:
+        """A freshly fetched page is the authoritative list of what its topic
+        links. Previously registered embedded files the page no longer links
+        are flagged missing (kept on disk), and referenced ones cleared."""
+        rows = self.db.conn.execute(
+            "SELECT path FROM files WHERE content_node_id=?", (node_id,)).fetchall()
+        for r in rows:
+            p = r["path"]
+            if p == html_rel or not p.lower().endswith(self.EMBEDDED_EXTS):
+                continue
+            self.db.set_file_missing_by_path(p, p not in referenced, now)
+
     def sync_embedded(self, course_id: int, org_unit: int, course_dir: Path) -> None:
         """Fetch course-content binaries linked inside downloaded HTML
         (Brightspace Elements Pages link the real deck statically, e.g.
         /content/enforced/{orgUnit}/Lectures/Version-Control-and-Git.pdf).
         Saves under content/, registers as a file on the owning topic node
         (so the dashboard gets a PDF entry), queues extraction, and rewrites
-        the link to /api/assets so it opens locally instead of the raw URL."""
+        the link to /api/assets so it opens locally instead of the raw URL.
+
+        Freshness: the page itself is only re-downloaded when its topic's
+        LastModifiedDate changes (sync_content); each enforced file is HEADed
+        and only fetched when its ETag / Last-Modified + size differs from the
+        last recorded values."""
         content_dir = course_dir / "content"
         if not content_dir.exists():
             return
@@ -410,16 +471,20 @@ class SyncEngine:
         except Exception:
             return
         asset_base = f"/api/assets/{course_dir.relative_to(self.cfg.data_root)}"
+        now = datetime.datetime.now().isoformat(timespec="seconds")
         for html in sorted(content_dir.rglob("*.html")):
             try:
                 raw = html.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            html_rel = str(html.relative_to(self.cfg.data_root))
             node = self.db.conn.execute(
                 """SELECT f.content_node_id FROM files f WHERE f.path=?""",
-                (str(html.relative_to(self.cfg.data_root)),)).fetchone()
+                (html_rel,)).fetchone()
             node_id = node["content_node_id"] if node else None
             rewritten = raw
+            referenced: set[str] = set()
+            saw_enforced = False
             for url in re.findall(r'href="(https?://[^"]+)"', raw):
                 # enforced URLs carry the enrollment suffix: /content/enforced/{org_unit}-{ENROLLMENT}/{path}
                 m = re.match(rf"https?://[^/]+/content/enforced/{org_unit}[-A-Za-z0-9_]*/([^\"?#]+)", url)
@@ -428,11 +493,21 @@ class SyncEngine:
                 path_part = urllib.parse.unquote(m.group(1))
                 if not path_part.lower().endswith(self.EMBEDDED_EXTS):
                     continue
+                saw_enforced = True
                 filename = _safe_name(path_part.split("/")[-1])
                 dest_dir = content_dir.joinpath(*path_part.split("/")[:-1])
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 dest = dest_dir / filename
                 rel = str(dest.relative_to(self.cfg.data_root))
+                referenced.add(rel)
+                asset_url = f"{asset_base}/{urllib.parse.quote(path_part)}"
+                validators = self._head_validators(url, headers)
+                if (dest.exists() and dest.stat().st_size > 0
+                        and self._remote_unchanged(rel, validators)):
+                    # the LMS says the bytes are current — skip the body GET
+                    if node_id is not None:
+                        rewritten = rewritten.replace(url, asset_url, 1)
+                    continue
                 try:
                     resp = httpx.get(url, headers=headers, follow_redirects=True, timeout=120)
                     resp.raise_for_status()
@@ -465,13 +540,29 @@ class SyncEngine:
                     self.deltas.append({"kind": "file_changed", "path": rel,
                                         "course_id": course_id, "title": filename,
                                         "file_id": file_id, "node_id": node_id})
+                elif not dest.exists():
+                    # same bytes, local copy vanished: restore it silently
+                    dest.write_bytes(body)
+                    wrote = True
                 if wrote:
                     self._maybe_convert_office(dest)
+                self.db.record_lms_file(
+                    rel, None, len(body), sha,
+                    etag=(validators or {}).get("etag") or resp.headers.get("etag"),
+                    last_modified=(validators or {}).get("last_modified")
+                    or resp.headers.get("last-modified"))
                 if node_id is not None:
-                    rewritten = rewritten.replace(
-                        url, f"{asset_base}/{urllib.parse.quote(path_part)}", 1)
+                    rewritten = rewritten.replace(url, asset_url, 1)
             if rewritten != raw:
                 html.write_text(rewritten, encoding="utf-8")
+                data = rewritten.encode("utf-8")
+                # The bytes on disk are the rewritten page, not the LMS bytes:
+                # keep the row matching disk so the next check is not a phantom
+                # change. Not a content change — no delta, processed untouched.
+                self.db.update_file_meta(html_rel, hashlib.sha256(data).hexdigest(),
+                                         len(data))
+            if saw_enforced and node_id is not None:
+                self._reconcile_node_embedded(node_id, html_rel, referenced, now)
 
     # ── module-description media (files/videos linked inside module HTML) ─
     # Some courses (SE 2203B) never attach files to content topics — the real
@@ -553,14 +644,23 @@ class SyncEngine:
             return suffix
 
         # pass 1: collect targets (one per canonical filename) + per-module refs
+        now = datetime.datetime.now().isoformat(timespec="seconds")
         targets: list[dict] = []
         by_key: dict[str, dict] = {}
         module_refs: list[tuple[int, str, dict]] = []  # (node row id, raw url, target)
+        module_rows: dict[int, object] = {}
+        refs_by_module: dict[int, list[dict]] = {}
         for row in self.db.conn.execute(
-                "SELECT id, brightspace_id, description FROM content_nodes "
+                "SELECT id, brightspace_id, description, lms_modified_at, "
+                "media_lms_modified_at FROM content_nodes "
                 "WHERE course_id=? AND node_type='module' AND description IS NOT NULL",
                 (course_id,)).fetchall():
             desc = row["description"]
+            module_rows[row["id"]] = row
+            # Only re-check a module's media when the LMS says the module changed
+            # (or it was never checked / has no timestamp).
+            mod_changed = (row["lms_modified_at"] is None
+                           or row["media_lms_modified_at"] != row["lms_modified_at"])
             if enroll_suffix is None:
                 m = re.search(r"/content/enforced/(\d+-[A-Za-z0-9_]+)/", desc)
                 if m:
@@ -597,11 +697,39 @@ class SyncEngine:
                         "fetch_url": self.cfg.base_url + path_part,
                         "is_video": name.lower().endswith((".mp4", ".webm", ".mov")),
                         "module_bs_id": row["brightspace_id"],
+                        "force": False,
+                        "module_ids": [],
                     }
                     by_key[key] = tgt
                     targets.append(tgt)
+                if mod_changed:
+                    tgt["force"] = True
+                if row["id"] not in tgt["module_ids"]:
+                    tgt["module_ids"].append(row["id"])
+                refs_by_module.setdefault(row["id"], []).append(tgt)
                 module_refs.append((row["id"], raw, tgt))
+
+        def reconcile_modules(keep_paths: set[str], failed: set[int]) -> None:
+            """Stamp each changed module's check and flag its media the module
+            no longer links as missing (kept on disk)."""
+            for row_id, mrow in module_rows.items():
+                mod_changed = (mrow["lms_modified_at"] is None
+                               or mrow["media_lms_modified_at"] != mrow["lms_modified_at"])
+                if not mod_changed:
+                    continue
+                if row_id not in failed:
+                    self.db.mark_content_node_media_synced(row_id, mrow["lms_modified_at"])
+                existing = self.db.conn.execute(
+                    """SELECT DISTINCT f.path FROM files f
+                       JOIN content_nodes cn ON cn.id = f.content_node_id
+                       WHERE cn.parent_id=? AND f.path LIKE ?""",
+                    (row_id, f"{course['term']}/{code_dir}/content/Units/%")).fetchall()
+                for r in existing:
+                    self.db.set_file_missing_by_path(r["path"], r["path"] not in keep_paths, now)
+
         if not targets:
+            # a module may have dropped its last link: still reconcile.
+            reconcile_modules(set(), set())
             return
 
         # pass 2: download + register. Every referencing module gets its OWN
@@ -612,17 +740,34 @@ class SyncEngine:
         media_dir.mkdir(parents=True, exist_ok=True)
         asset_base = f"/api/assets/{course['term']}/{code_dir}/content/Units"
         rewrites: dict[int, list[tuple[str, str]]] = {}  # node row id -> [(raw, asset)]
+        failed_module_ids: set[int] = set()
         for tgt in targets:
             fname = _safe_name(tgt["name"])
             dest = media_dir / fname
-            body = dest.read_bytes() if (dest.exists() and dest.stat().st_size > 0) else None
+            rel = f"{course['term']}/{code_dir}/content/Units/{fname}"
+            tgt["rel"] = rel
+            exists = dest.exists() and dest.stat().st_size > 0
+            body: bytes | None = None
+            validators: dict | None = None
+            if exists and not tgt["force"]:
+                # module unchanged and local file present: nothing to ask the LMS
+                body = dest.read_bytes()
+            elif exists:
+                validators = self._head_validators(tgt["fetch_url"], headers)
+                if self._remote_unchanged(rel, validators):
+                    body = dest.read_bytes()
             if body is None:
                 body = self._fetch_media(tgt["fetch_url"], headers)
                 if body is None:
                     print(f"  media fetch failed: {tgt['fetch_url']}")
+                    failed_module_ids.update(tgt["module_ids"])
                     continue
                 dest.write_bytes(body)
                 self._maybe_convert_office(dest)
+                self.db.record_lms_file(
+                    rel, None, len(body), hashlib.sha256(body).hexdigest(),
+                    etag=(validators or {}).get("etag"),
+                    last_modified=(validators or {}).get("last_modified"))
             # videos stay EMBEDDED in the module HTML (the <video> element) —
             # cache + rewrite the src to the local asset, but never
             # materialize a tree row: the module page plays it inline.
@@ -633,7 +778,6 @@ class SyncEngine:
                         rewrites.setdefault(row_id, []).append((raw, asset))
                 continue
             sha = hashlib.sha256(body).hexdigest()
-            rel = f"{course['term']}/{code_dir}/content/Units/{fname}"
             kind = "slide" if fname.lower().endswith((".pdf", ".ppt", ".pptx")) else "other"
             refs: dict[int, list[str]] = {}
             for row_id, raw, t in module_refs:
@@ -686,6 +830,11 @@ class SyncEngine:
             for row_id, raws in refs.items():
                 for raw in raws:
                     rewrites.setdefault(row_id, []).append((raw, asset))
+
+        # Per-module reconciliation: stamp the module timestamp we just checked,
+        # and flag files this module no longer links when its description changed.
+        keep_all = {t["rel"] for t in targets if t.get("rel")}
+        reconcile_modules(keep_all, failed_module_ids)
 
         # pass 3: rewrite stored descriptions to the local asset URLs
         for row_id, pairs in rewrites.items():
@@ -1443,11 +1592,12 @@ class SyncEngine:
 
     def _extract_doc(self, path: Path) -> bool:
         """Word .doc → text via antiword → .md sibling (the AI's
-        content_read_file auto-falls-back to the .md sibling)."""
+        content_read_file auto-falls-back to the .md sibling).
+
+        Always rewrites the sibling: a .doc whose bytes changed in the LMS has
+        processed=0 set, and skipping on 'md exists' kept the old text."""
         try:
             md = path.with_suffix(".md")
-            if md.exists() and md.stat().st_size > 0:
-                return True
             text = extract_to_text(path, max_bytes=self.cfg.max_extract_size)
             if text and text.strip():
                 self._write_md(md, text)
