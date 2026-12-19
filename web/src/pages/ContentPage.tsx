@@ -7,6 +7,7 @@ import { listKeys, useKeyNav, useListCursor, useZoneKeys } from '@/lib/keynav'
 import { useChat } from '@/chat/ChatContext'
 import { sanitizeHtml } from '@/lib/sanitize'
 import { getBrightspaceBaseUrl } from '@/lib/appConfig'
+import { isMissingLms, MISSING_LABEL, missingTitle } from '@/lib/missing'
 import { ZenMarkdown } from '@/lib/ZenMarkdown'
 import { ZenPdfFrame } from '@/components/ZenPdfFrame'
 import type { ContentNode, FileContent, FileFormat, FileRecord } from '@/types'
@@ -63,6 +64,20 @@ function kindChip(file: FileRecord, format?: FileFormat): { label: string; cls: 
 
 function filenameOf(file: FileRecord): string {
   return file.path.split('/').pop() ?? file.path
+}
+
+/** A subdued chip for material Brightspace no longer lists (kept locally). */
+function MissingChip({ name }: { name: string }) {
+  return (
+    <span
+      className="chip amber"
+      style={{ padding: '1px 6px' }}
+      title={missingTitle(name)}
+      aria-label={MISSING_LABEL}
+    >
+      {MISSING_LABEL}
+    </span>
+  )
 }
 
 function EmptyFile({ rawUrl, filename }: { rawUrl: string | null; filename: string }) {
@@ -692,6 +707,7 @@ export function ContentPage() {
             <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {node.title}
             </span>
+            {isMissingLms(node) && <MissingChip name={node.title} />}
             {descChip}
           </Link>
         )
@@ -714,6 +730,7 @@ export function ContentPage() {
             }}
           />
           <span style={{ flex: 1, minWidth: 0 }}>{node.title}</span>
+          {isMissingLms(node) && <MissingChip name={node.title} />}
         </Link>
       )
     }
@@ -733,6 +750,7 @@ export function ContentPage() {
           <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {fileName(f!)}
           </span>
+          {(isMissingLms(node) || isMissingLms(f)) && <MissingChip name={fileName(f!)} />}
           <span className={chip!.cls} style={{ padding: '1px 6px' }}>{chip!.label}</span>
         </Link>
       )
@@ -748,6 +766,7 @@ export function ContentPage() {
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {node.title}
         </span>
+        {(isMissingLms(node) || isMissingLms(f)) && <MissingChip name={node.title} />}
         {chip && <span className={chip.cls} style={{ padding: '1px 6px' }}>{chip.label}</span>}
       </Link>
     )
@@ -785,6 +804,11 @@ export function ContentPage() {
                 <div style={{ flex: 1, minWidth: 0 }} className="viewer-titles">
                   <div className="viewer-title" title={selectedNode.title}>
                     {selectedNode.title}
+                    {(isMissingLms(selectedNode) || isMissingLms(selectedFile)) && (
+                      <span style={{ marginLeft: 8, verticalAlign: 'middle' }}>
+                        <MissingChip name={selectedNode.title} />
+                      </span>
+                    )}
                   </div>
                   {selectedFile && (
                     <div className="viewer-path" title={selectedFile.path}>

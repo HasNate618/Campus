@@ -199,6 +199,8 @@ export interface ContentNode {
   sort_order: number
   is_hidden?: number
   is_locked?: number
+  /** Set by sync when Brightspace no longer lists this node. */
+  missing_since?: string | null
 }
 
 export type FileFormat = 'markdown' | 'html' | 'code' | 'pdf' | 'download'
@@ -216,6 +218,8 @@ export interface FileRecord {
   path: string
   kind: string
   processed: number
+  /** Set by sync when Brightspace no longer lists this file. */
+  missing_since?: string | null
 }
 
 export interface Event {
