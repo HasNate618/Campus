@@ -231,17 +231,25 @@ class SyncEngine:
         root: list = _root if isinstance(_root, list) else []
         content_dir = course_dir / "content"
         content_dir.mkdir(parents=True, exist_ok=True)
+        # Freshness: every node carries the LMS's LastModifiedDate and the time
+        # we last saw it in the tree. A clean walk also tells us what vanished.
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        failures_before = len(self.content_failures)
+        seen: set[int] = set()
 
         def walk(modules: list, parent_bs_id: int | None, path_parts: list[str],
                  sort_base: int = 0) -> None:
             for idx, item in enumerate(modules):
                 bs_id = item.get("Id")
+                if bs_id is not None:
+                    seen.add(bs_id)
                 # Brightspace sends Description as {Text, Html} — prefer the
                 # HTML: module landing pages (course schedule tables, banner
                 # images, embedded hyperlinks like the Git/Unity tutorial)
                 # only survive in the Html form; .Text flattens them.
                 desc_obj = item.get("Description") or {}
                 description = desc_obj.get("Html") or desc_obj.get("Text") or None
+                lms_modified = item.get("LastModifiedDate")
                 node = {
                     "brightspace_id": bs_id,
                     "parent_brightspace_id": parent_bs_id,
@@ -250,10 +258,12 @@ class SyncEngine:
                     "is_hidden": item.get("IsHidden", False),
                     "is_locked": item.get("IsLocked", False),
                     "sort_order": sort_base + idx,
+                    "lms_seen_at": now,
                 }
                 if item.get("Type") == 0:  # module
                     node["node_type"] = "module"
                     node["due_at"] = item.get("ModuleDueDate")
+                    node["lms_modified_at"] = lms_modified
                     self.db.upsert_content_node(course_id, node)
                     children: list = []
                     try:
@@ -281,18 +291,39 @@ class SyncEngine:
                     node["due_at"] = item.get("DueDate") or item.get("EndDate")
                     if ttype in (2, 3):
                         node["url"] = item.get("Url")
-                    self.db.upsert_content_node(course_id, node)
-                    if ttype == 1:  # file topic — download
+                    if ttype == 1:  # file topic — refresh only when the LMS says it changed
+                        prev = self.db.content_node_state(course_id, bs_id)
+                        # lms_modified_at is stamped by _download_topic_file only
+                        # once the file is confirmed current, so a failed fetch
+                        # retries on the next run instead of looking fresh.
+                        node_id = self.db.upsert_content_node(course_id, node)
+                        force = (prev is None or prev["lms_modified_at"] != lms_modified
+                                 or lms_modified is None)
                         self._download_topic_file(course_id, org_unit, bs_id,
-                                                  item.get("Title", ""), content_dir, path_parts)
+                                                  item.get("Title", ""), content_dir,
+                                                  path_parts, force=force,
+                                                  lms_modified_at=lms_modified,
+                                                  node_id=node_id)
+                    else:
+                        node["lms_modified_at"] = lms_modified
+                        self.db.upsert_content_node(course_id, node)
 
         walk(root, None, [])
+        # Missing-in-LMS marking only after a COMPLETE walk: one failed module
+        # structure fetch means we do not know what is under that module, and
+        # flagging its children missing would be a lie.
+        if len(self.content_failures) == failures_before:
+            self.db.mark_missing_content_nodes(course_id, seen, now)
+            self.db.refresh_file_missing_flags(course_id, now)
 
     def _download_topic_file(self, course_id: int, org_unit: int, topic_id: int,
-                             title: str, content_dir: Path, path_parts: list[str]) -> None:
-        # fast path: topic already has a linked file on disk — skip the download
-        # (the July-era sync downloaded everything every run; this makes syncs
-        # seconds once linkage is complete)
+                             title: str, content_dir: Path, path_parts: list[str],
+                             force: bool = True,
+                             lms_modified_at: str | None = None,
+                             node_id: int | None = None) -> bool:
+        # fast path: topic already has a linked file on disk and the LMS says it
+        # has not changed — skip the download. `force` comes from the content
+        # walk's LastModifiedDate comparison (or a null timestamp fallback).
         linked = self.db.conn.execute(
             """SELECT f.id FROM files f
                JOIN content_nodes cn ON cn.id = f.content_node_id
@@ -301,15 +332,15 @@ class SyncEngine:
         if linked:
             p = Path(self.cfg.data_root) / self.db.conn.execute(
                 "SELECT path FROM files WHERE id=?", (linked["id"],)).fetchone()["path"]
-            if p.exists():
-                return
+            if p.exists() and not force:
+                return True
         try:
             resp = self.client.get_raw(self.client.le(org_unit, f"/content/topics/{topic_id}/file"))
         except D2LError:
-            return
+            return False
         body = resp.content
         if len(body) > self.cfg.max_file_size:
-            return
+            return False
         # filename from Content-Disposition, else topic title (unquote %20 etc)
         disp = resp.headers.get("content-disposition", "")
         m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?', disp)
@@ -322,31 +353,43 @@ class SyncEngine:
         # link the file to its content topic (topic_id == the content node's
         # brightspace id, upserted earlier in the walk) so the UI can show
         # what file a topic has
-        node = self.db.conn.execute(
-            "SELECT id FROM content_nodes WHERE course_id=? AND brightspace_id=?",
-            (course_id, topic_id)).fetchone()
+        if node_id is None:
+            node = self.db.conn.execute(
+                "SELECT id FROM content_nodes WHERE course_id=? AND brightspace_id=?",
+                (course_id, topic_id)).fetchone()
+            node_id = node["id"] if node else None
         file_id, is_new, changed = self.db.upsert_file(
             course_id, rel, "slide" if filename.lower().endswith((".pdf", ".ppt", ".pptx")) else "other",
-            "brightspace", sha, len(body), node["id"] if node else None)
+            "brightspace", sha, len(body), node_id)
         wrote = False
+        dest = subdir / filename
         if is_new:
-            (subdir / filename).write_bytes(body)
+            dest.write_bytes(body)
             wrote = True
             self.stats["files_new"] += 1
             self.deltas.append({"kind": "file_new", "path": rel,
                                 "course_id": course_id, "title": filename,
                                 "file_id": file_id,
-                                "node_id": node["id"] if node else None})
+                                "node_id": node_id})
         elif changed:
-            (subdir / filename).write_bytes(body)
+            dest.write_bytes(body)
             wrote = True
             self.stats["files_changed"] += 1
             self.deltas.append({"kind": "file_changed", "path": rel,
                                 "course_id": course_id, "title": filename,
                                 "file_id": file_id,
-                                "node_id": node["id"] if node else None})
+                                "node_id": node_id})
+        elif not dest.exists():
+            # Local copy vanished (deleted from disk) though the LMS bytes are
+            # unchanged: put it back without recording a content change.
+            dest.write_bytes(body)
+            wrote = True
         if wrote:
-            self._maybe_convert_office(subdir / filename)
+            self._maybe_convert_office(dest)
+        # The file is confirmed current for this LMS timestamp (new, rewritten,
+        # or identical bytes); only now is it safe to remember the timestamp.
+        self.db.mark_content_node_fetched(course_id, topic_id, lms_modified_at)
+        return True
 
     # ── embedded resources (PDFs linked inside content HTML) ─────────────
     EMBEDDED_EXTS = (".pdf", ".ppt", ".pptx", ".doc", ".docx", ".xlsx", ".xls", ".zip")
