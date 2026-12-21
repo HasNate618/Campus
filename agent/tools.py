@@ -20,6 +20,7 @@ from pathlib import Path
 
 from sync.config import Config
 from sync.db import DB
+from sync.htmltext import anchors_to_text
 from agent.timeutil import (fmt_local as _fmt_local, parse_harness_dt,
                             tz_name as _tz_name)
 
@@ -273,7 +274,7 @@ def harness_sync_delta(db: DB, cfg: Config, args: dict) -> dict:
 
 def harness_get_announcements(db: DB, cfg: Config, args: dict) -> dict:
     course_id = _resolve_course(db, args.get("course"))
-    q = """SELECT c.code, a.title, a.body, a.posted_at, a.author
+    q = """SELECT c.code, a.title, a.body, a.body_html, a.posted_at, a.author
            FROM announcements a JOIN courses c ON c.id=a.course_id WHERE 1=1"""
     params = []
     if course_id:
@@ -288,7 +289,10 @@ def harness_get_announcements(db: DB, cfg: Config, args: dict) -> dict:
     out = []
     for r in rows:
         d = dict(r)
-        d["body"] = _strip_html(d.get("body"))
+        # body_html holds hyperlink targets; the plain `body` copy keeps only
+        # the anchor label ("available here") and loses the URL.
+        html_body = d.pop("body_html", None)
+        d["body"] = _strip_html(html_body or d.get("body"))
         out.append(d)
     return {"announcements": out}
 
@@ -296,7 +300,7 @@ def harness_get_announcements(db: DB, cfg: Config, args: dict) -> dict:
 def _strip_html(body: str | None) -> str:
     """Announcement bodies are stored as raw HTML — convert to readable text."""
     import html as html_mod
-    s = body or ""
+    s = anchors_to_text(body)
     s = re.sub(r"<br\s*/?>", "\n", s)
     s = re.sub(r"</p>", "\n", s)
     s = re.sub(r"<[^>]+>", "", s)
@@ -554,7 +558,8 @@ def content_read_file(db: DB, cfg: Config, args: dict) -> dict:
             return {"error": ("pages= needs a file with <!-- page N --> markers; "
                               "this is a module description — use offset/limit"),
                     "pagesInFile": None}
-        desc = re.sub(r"<[^>]+>", " ", row["description"] or "")
+        desc = anchors_to_text(row["description"])
+        desc = re.sub(r"<[^>]+>", " ", desc)
         desc = re.sub(r"\s+", " ", desc).strip()
         text = f"# {row['title']}\n\n{desc}"
         lines = text.splitlines()
@@ -920,7 +925,7 @@ def content_grep(db: DB, cfg: Config, args: dict) -> dict:
         q = "SELECT id, title, description FROM content_nodes WHERE course_id=? AND description IS NOT NULL"
         for r in db.conn.execute(q, (course_id,)):
             d = r["description"] or ""
-            stripped = re.sub(r"<[^>]+>", " ", d)
+            stripped = re.sub(r"<[^>]+>", " ", anchors_to_text(d))
             stripped = re.sub(r"\s+", " ", stripped)
             i = stripped.lower().find(query.lower())
             if i < 0:
@@ -1348,7 +1353,8 @@ def course_map(db: DB, cfg: Config, args: dict) -> dict:
     for mod in by_parent.get(None, []):
         lines.append(f"\n## {mod['title']}")
         if mod["description"]:
-            d = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", mod["description"])).strip()
+            d = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ",
+                                         anchors_to_text(mod["description"]))).strip()
             lines.append(f"  landing: {d[:200]}")
         for t in by_parent.get(mod["id"], []):
             fs = [f for f in files if f["content_node_id"] == t["id"]]

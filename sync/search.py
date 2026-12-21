@@ -22,6 +22,7 @@ import httpx
 
 from agent.chat import llm_headers
 from sync.dedupe import canonical_map
+from sync.htmltext import anchors_to_text
 
 CHUNK_CHARS = 800
 RERANK_CANDIDATES = 20
@@ -139,6 +140,7 @@ def _unpack(b: bytes) -> list[float]:
 
 
 def _strip_html(s: str) -> str:
+    s = anchors_to_text(s)
     s = re.sub(r"<[^>]+>", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
@@ -186,10 +188,13 @@ def _corpus(cfg, db) -> list[dict]:
             add(rel, _course_id(db, tc), text)
 
     # announcements
+    # body_html carries hyperlink targets; the plain `body` copy does not.
     for r in db.conn.execute(
-        "SELECT a.id, a.course_id, a.body FROM announcements a WHERE a.body IS NOT NULL"
+        "SELECT a.id, a.course_id, a.body, a.body_html FROM announcements a"
+        " WHERE a.body IS NOT NULL OR a.body_html IS NOT NULL"
     ).fetchall():
-        add(f"announcements/{r['id']}", r["course_id"], _strip_html(r["body"]))
+        add(f"announcements/{r['id']}", r["course_id"],
+            _strip_html(r["body_html"] or r["body"]))
 
     # content node descriptions (HTML)
     for r in db.conn.execute(

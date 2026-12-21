@@ -9,6 +9,8 @@ import hashlib
 import re
 from pathlib import Path
 
+from sync.htmltext import anchors_to_text
+
 OUTLINE_NAME_RE = re.compile(r"(outline|course\s*outline|syllabus)", re.I)
 DATE_LINE_RE = re.compile(
     r"(\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}(/\d{2,4})?\b|"
@@ -67,7 +69,8 @@ _NOISE_EXTRA_RE = re.compile(
 
 # ── corpus builder ────────────────────────────────────────────────────
 def _strip_html(html: str | None) -> str:
-    text = re.sub(r"<[^>]+>", " ", html or "")
+    text = anchors_to_text(html)
+    text = re.sub(r"<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
