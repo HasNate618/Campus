@@ -451,9 +451,13 @@ export function ContentPage() {
     files.filter(
       (f) => f.content_node_id === id || (filesByTopic.get(id)?.includes(f.id) ?? false),
     )
+  // ?file= may name a row the tree does not list — e.g. a citation minted
+  // before .md siblings were hidden maps to the extracted .md id. Falling back
+  // to the node's own first file keeps the topic openable instead of showing
+  // "No file attached to this topic."
   const selectedFile = nid != null
     ? (fileParam != null
-        ? files.find((f) => f.id === fileParam) ?? null
+        ? files.find((f) => f.id === fileParam) ?? filesForNode(nid)[0] ?? null
         : files.find(
             (f) =>
               f.content_node_id === nid || (filesByTopic.get(nid)?.includes(f.id) ?? false),

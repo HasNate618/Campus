@@ -240,16 +240,39 @@ def _resolve_file(db: DB, course_id: int | None, ref: str) -> tuple[int | None, 
     return None, None, "file"
 
 
-def _pdf_file_id(db: DB, course_id: int | None, md_ref: str) -> int | None:
-    """When ref is extracted .md, find the original .pdf file id if synced."""
-    pdf_ref = str(Path(md_ref).with_suffix(".pdf"))
-    q = "SELECT id FROM files WHERE path=?"
-    params: list = [pdf_ref]
+def _source_file(db: DB, course_id: int | None, md_ref: str) -> tuple[int | None, int | None]:
+    """The viewer-visible `files` row for an extracted `.md` ref.
+
+    Returns (file_id, content_node_id) of a same-stem, non-`.md` sibling row,
+    preferring `.pdf` (the rendered form). The `.md` sibling is a corpus/index
+    artifact: `list_files()` hides it whenever a same-stem brother exists, so a
+    citation carrying the `.md` row's id lands on a file the content viewer
+    cannot find and shows "No file attached to this topic."
+
+    Looking only for a `.pdf` row was not enough: an office topic's converted
+    `.pdf` is NOT a `files` row (it is served off the `.pptx`/`.docx` row via
+    /converted-pdf), so the lookup missed and fell back to the hidden `.md` id.
+    """
+    p = Path(md_ref)
+    if p.suffix.lower() != ".md":
+        return None, None
+    q = "SELECT id, path, content_node_id FROM files"
+    params: list = []
     if course_id is not None:
-        q += " AND course_id=?"
+        q += " WHERE course_id=?"
         params.append(course_id)
-    row = db.conn.execute(q, params).fetchone()
-    return row["id"] if row else None
+    ranked: list[tuple[int, int, int | None]] = []
+    for row in db.conn.execute(q, params).fetchall():
+        rp = Path(row["path"] or "")
+        if rp.suffix.lower() == ".md" or rp.parent != p.parent or rp.stem != p.stem:
+            continue
+        rank = 0 if rp.suffix.lower() == ".pdf" else 1
+        ranked.append((rank, row["id"], row["content_node_id"]))
+    if not ranked:
+        return None, None
+    ranked.sort(key=lambda t: (t[0], t[1]))
+    _, fid, nid = ranked[0]
+    return fid, nid
 
 
 def page_before_offset(text: str, at: int | None) -> int | None:
@@ -321,9 +344,12 @@ class CitationRegistry:
 
         file_id, node_id, kind = _resolve_file(self.db, cid, ref)
         lbl = label or _label_for_ref(ref, self.db)
-        pdf_file_id = None
+        view_file_id = file_id
         if ref.endswith(".md") and file_id:
-            pdf_file_id = _pdf_file_id(self.db, cid, ref)
+            src_id, src_node = _source_file(self.db, cid, ref)
+            if src_id:
+                view_file_id = src_id
+                node_id = src_node or node_id
 
         cite = {
             "id": self._next_id,
@@ -333,7 +359,7 @@ class CitationRegistry:
             "page": page,
             "line": line,
             "courseId": cid,
-            "fileId": pdf_file_id or file_id,
+            "fileId": view_file_id,
             "nodeId": node_id,
             "kind": kind,
         }
@@ -477,14 +503,19 @@ def resolve_ref(db: DB, course_id: int, ref: str) -> dict | None:
     if kind == "overview" and node_id:
         return {"kind": "overview", "courseId": course_id, "nodeId": node_id}
     if file_id:
-        pdf_id = _pdf_file_id(db, course_id, ref) if ref.endswith(".md") else None
+        view_file_id = file_id
+        if ref.endswith(".md"):
+            src_id, src_node = _source_file(db, course_id, ref)
+            if src_id:
+                view_file_id = src_id
+                node_id = src_node or node_id
         return {
             "kind": "file",
             "courseId": course_id,
-            "fileId": pdf_id or file_id,
+            "fileId": view_file_id,
             "nodeId": node_id,
             "ref": ref,
-            "isPdf": bool(pdf_id or ref.lower().endswith(".pdf")),
+            "isPdf": bool(view_file_id != file_id or ref.lower().endswith(".pdf")),
         }
     if kind == "announcement":
         return {"kind": "announcement", "courseId": course_id, "ref": ref}

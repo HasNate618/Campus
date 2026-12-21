@@ -356,3 +356,41 @@ def test_a_citation_is_served_with_the_pdf_that_now_exists(db_path):
     assert cite["page"] == 12
     assert cite["fileId"] == pdf_id
     db.close()
+
+
+def test_an_office_citation_is_repaired_to_the_visible_row(db_path):
+    """Same repair, for a deck whose .pdf is NOT a files row (office conversion
+    serves it off the .pptx row). The stored chip kept the hidden .md id, which
+    the content tree never lists, so the click showed "No file attached to this
+    topic." Reading the conversation must hand back the `.pptx` row instead."""
+    from api import chat_nodes
+    from sync.db import DB
+
+    db = DB(str(db_path))
+    cur = db.conn.execute(
+        "INSERT INTO chat_sessions (course_id, title) VALUES (1, 'cite test')")
+    sid = cur.lastrowid
+    for path in ("2026F/CS1100A/content/Week 1/deck.pptx",
+                 "2026F/CS1100A/content/Week 1/deck.md"):
+        db.conn.execute(
+            "INSERT INTO files (course_id, content_node_id, path, kind, source, sha256, "
+            "size, synced_at, processed, created_at) VALUES "
+            "(1, NULL, ?, 'slide', 'manual', ?, 10, datetime('now'), 1, datetime('now'))",
+            (path, path))
+    db.conn.commit()
+    pptx_id = db.conn.execute(
+        "SELECT id FROM files WHERE path LIKE '%.pptx'").fetchone()[0]
+    md_id = db.conn.execute(
+        "SELECT id FROM files WHERE path LIKE '%.md'").fetchone()[0]
+
+    chat_nodes.save_nodes(db, sid, [{
+        "id": "a1", "parentId": None, "role": "assistant", "content": "answer",
+        "children": [], "createdAt": 1,
+        "citations": [{"id": 1, "ref": "2026F/CS1100A/content/Week 1/deck.md",
+                       "page": 3, "fileId": md_id}],
+    }])
+    tree = chat_nodes.load_tree(db, sid)
+    cite = tree["nodes"][0]["citations"][0]
+    assert cite["fileId"] == pptx_id
+    assert cite["fileId"] != md_id
+    db.close()

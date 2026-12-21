@@ -232,17 +232,19 @@ def _legacy_tree(db, session_id: int) -> dict:
 
 
 def _repoint_citations(db, session_id: int, nodes: list[dict]) -> None:
-    """Point each citation's fileId at the PDF a .md ref now has, on read.
+    """Point each citation's fileId at the visible source row a .md ref has, on read.
 
-    A citation to an extracted deck keeps the file id it was minted with. When the
-    deck later gains a real PDF (generated from the .pptx), that id points at
-    markdown and the chip's "p.12" opens a file with no pages. Repairing the stored
+    A citation to an extracted deck keeps the file id it was minted with — the
+    `.md` row, which the content tree hides whenever a same-stem brother exists,
+    so the chip opened a topic with no file. That includes a deck whose real PDF
+    turned up later (its "p.12" opened markdown with no pages) and an office
+    deck, whose converted PDF is never a `files` row at all. Repairing the stored
     rows is not enough on its own: a browser holding the old copy saves it back and
     undoes the repair. Doing it on read makes the server the authority, whatever the
     client believes.
     """
     try:
-        from agent.citations import _pdf_file_id
+        from agent.citations import _source_file
         row = db.conn.execute("SELECT course_id FROM chat_sessions WHERE id=?",
                               (session_id,)).fetchone()
         course_id = row[0] if row else None
@@ -258,10 +260,10 @@ def _repoint_citations(db, session_id: int, nodes: list[dict]) -> None:
                 if not ref.lower().endswith(".md"):
                     continue
                 if ref not in cache:
-                    cache[ref] = _pdf_file_id(db, course_id, ref)
-                pdf_id = cache[ref]
-                if pdf_id and pdf_id != c.get("fileId"):
-                    c["fileId"] = pdf_id
+                    cache[ref] = _source_file(db, course_id, ref)[0]
+                src_id = cache[ref]
+                if src_id and src_id != c.get("fileId"):
+                    c["fileId"] = src_id
     except Exception:
         pass  # a citation's target must never break loading a conversation
 

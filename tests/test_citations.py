@@ -301,3 +301,56 @@ def test_page_segments_drops_the_preamble_and_handles_markerless_files():
     from agent.citations import page_segments
     assert page_segments("preamble\n<!-- page 2 -->\nbody") == [(2, "<!-- page 2 -->\nbody")]
     assert page_segments("no markers at all") == []
+
+
+def _office_topic(db, monkeypatch, db_path):
+    """Topic whose .pptx has an extracted .md sibling and NO .pdf files row —
+    the shape sync produces for office documents (the converted .pdf is served
+    off the .pptx row, never registered itself)."""
+    import api.db as api_db
+    monkeypatch.setattr(api_db, "DB_PATH", db_path)
+    cid = db.execute("SELECT id FROM courses WHERE code='CS 1100A'").fetchone()["id"]
+    nid = db.execute(
+        "INSERT INTO content_nodes (course_id, parent_id, title, node_type, brightspace_id)"
+        " VALUES (?,?,?,?,?)",
+        (cid, None, "09-IntroToAgileAndScrum", "topic", "bs-09")).lastrowid
+    pptx_id = db.execute(
+        "INSERT INTO files (course_id, path, kind, source, sha256, size, content_node_id, processed)"
+        " VALUES (?,?,'slide','brightspace',?,10,?,1)",
+        (cid, "2025F/CS 1100A/content/09-IntroToAgileAndScrum.pptx", "a" * 64, nid)).lastrowid
+    md_id = db.execute(
+        "INSERT INTO files (course_id, path, kind, source, sha256, size, content_node_id, processed)"
+        " VALUES (?,?,'other','manual',?,10,?,1)",
+        (cid, "2025F/CS 1100A/content/09-IntroToAgileAndScrum.md", "b" * 64, nid)).lastrowid
+    db.commit()
+    return cid, nid, pptx_id, md_id
+
+
+def test_md_citation_of_an_office_topic_carries_the_visible_file_id(db, db_path, monkeypatch):
+    """The .md sibling is hidden from the content tree, so handing its id to
+    the viewer left the topic with no file ("No file attached to this topic.").
+    The citation must point at the same-stem row the tree actually lists."""
+    from agent.citations import CitationRegistry
+    from api.services import list_files
+    from sync.db import DB
+
+    cid, nid, pptx_id, md_id = _office_topic(db, monkeypatch, db_path)
+    reg = CitationRegistry(DB(db_path), type("Cfg", (), {"data_root": "/tmp"})(), cid)  # type: ignore[arg-type]
+    cite = reg.register("2025F/CS 1100A/content/09-IntroToAgileAndScrum.md",
+                        excerpt="agile", page=3)
+    assert cite is not None
+    assert cite["fileId"] == pptx_id
+    assert cite["fileId"] != md_id
+    assert cite["nodeId"] == nid
+    assert cite["fileId"] in {f["id"] for f in list_files(cid)}
+
+
+def test_resolve_ref_maps_an_office_md_ref_to_the_visible_file(db, db_path, monkeypatch):
+    from api.services import resolve_ref
+    from sync.db import DB
+
+    cid, nid, pptx_id, _md_id = _office_topic(db, monkeypatch, db_path)
+    hit = resolve_ref(cid, "2025F/CS 1100A/content/09-IntroToAgileAndScrum.md")
+    assert hit is not None
+    assert hit["fileId"] == pptx_id
+    assert hit["nodeId"] == nid
