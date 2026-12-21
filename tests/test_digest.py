@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -108,6 +109,17 @@ def test_payload_is_bounded(cfg, monkeypatch):
     user_text = captured["json"]["messages"][1]["content"]
     assert "[c1]" in user_text
     assert "x" * 241 not in user_text  # excerpt capped at 240 chars
+
+
+def test_prompt_carries_the_date_but_not_the_time(cfg, monkeypatch):
+    captured: dict[str, Any] = {}
+    _fake_post(monkeypatch, "[c1]", captured)
+    make_digest(cfg, "test-model", _report())
+    system = captured["json"]["messages"][0]["content"]
+    user = captured["json"]["messages"][1]["content"]
+    first = user.splitlines()[0]
+    assert re.fullmatch(r"Today is \w+day, \d{4}-\d{2}-\d{2}\.", first), first
+    assert "Today is" not in system  # system prompt stays cacheable
 
 
 def test_failed_run_does_not_overwrite_digest(db, cfg):

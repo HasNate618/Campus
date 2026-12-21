@@ -6,8 +6,10 @@ Any failure or empty/garbage output falls back to deterministic markdown.
 """
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import re
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -60,8 +62,25 @@ _MAX_CHARS = 8000
 _MAX_TOKENS = 3000
 
 
-def _prompt(cards: list[ChangeCard], report: SyncReport, n_fresh: int) -> str:
+def _today(cfg) -> str:
+    """Local calendar date, no time: announcements say "tomorrow" and a
+    standing card from last week must not read as still upcoming."""
+    name = (getattr(cfg, "timezone", "") or "").strip()
+    try:
+        zone = ZoneInfo(name) if name else ZoneInfo("UTC")
+    except Exception:
+        zone = ZoneInfo("UTC")
+    return dt.datetime.now(zone).strftime("%A, %Y-%m-%d")
+
+
+def _prompt(cards: list[ChangeCard], report: SyncReport, n_fresh: int,
+            today: str = "") -> str:
     lines: list[str] = []
+    # Date lives in the user turn, not the system prompt: the system prompt is
+    # cached and must stay byte-identical between runs.
+    if today:
+        lines.append(f"Today is {today}.")
+        lines.append("")
     # build_change_cards() emits changes, then mined items, then standing
     # context, so the first n_fresh cards are this run's findings.
     fresh = cards[:n_fresh]
@@ -107,7 +126,7 @@ def make_digest(cfg, model: str | None, report: SyncReport) -> tuple[str, str]:
         "model": model or cfg.llm_model,
         "messages": [
             {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": _prompt(cards, report, n_fresh)},
+            {"role": "user", "content": _prompt(cards, report, n_fresh, _today(cfg))},
         ],
         "temperature": 0.2,
         "max_tokens": _MAX_TOKENS,

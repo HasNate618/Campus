@@ -42,7 +42,7 @@ def _conn():
             title TEXT, due_at TEXT, status TEXT, source TEXT,
             brightspace_folder_id INTEGER);
         CREATE TABLE exams (id INTEGER PRIMARY KEY, course_id INTEGER,
-            title TEXT, starts_at TEXT);
+            title TEXT, starts_at TEXT, source TEXT DEFAULT 'manual');
         CREATE TABLE announcements (id INTEGER PRIMARY KEY, course_id INTEGER,
             title TEXT, posted_at TEXT);
         INSERT INTO courses VALUES (5,'ECE 4436A');
@@ -113,6 +113,19 @@ def test_real_folder_beats_the_miners_prose():
     cards = [card for card in build_standing_cards(Cfg(), c) if card.kind == "assignment"]
     assert [card.title for card in cards] == ["Assignment 03"]
     assert cards[0].href == "/courses/5/assignments/92"
+
+
+def test_mined_exam_keeps_its_evening_wall_time_and_links_to_schedule():
+    """The miner writes 19:00 local; reading it as UTC showed a 14:00 final,
+    and the card pointed at /assignments/{exams.id}."""
+    c = _conn()
+    soon = (dt.datetime.now(TZ) + dt.timedelta(days=2)).date().isoformat()
+    c.execute("INSERT INTO exams (id, course_id, title, starts_at, source)"
+              " VALUES (14,12,'SE 3351A Final Exam',?,'ai')", (f"{soon}T19:00",))
+    cards = build_standing_cards(Cfg(), c)
+    assert [card.kind for card in cards] == ["exam"]
+    assert "19:00" in cards[0].detail
+    assert cards[0].href == "/courses/12#schedule"
 
 
 def test_naive_miner_time_is_read_as_local_not_utc():

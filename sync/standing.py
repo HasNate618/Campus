@@ -116,7 +116,7 @@ def build_standing_cards(cfg, conn, *, skip: list[ChangeCard] | None = None) -> 
     try:
         rows = list(conn.execute(
             """SELECT a.id, a.course_id, c.code, a.title, a.due_at,
-                      a.source, a.brightspace_folder_id
+                      a.source, a.brightspace_folder_id, 'assignment'
                  FROM assignments a JOIN courses c ON c.id = a.course_id
                 WHERE a.due_at IS NOT NULL AND a.due_at <> ''
                   AND substr(a.due_at, 1, 10) >= ?
@@ -125,7 +125,7 @@ def build_standing_cards(cfg, conn, *, skip: list[ChangeCard] | None = None) -> 
                 ORDER BY a.due_at""", (today.isoformat(), horizon)).fetchall())
         rows += conn.execute(
             """SELECT e.id, e.course_id, c.code, e.title, e.starts_at,
-                      'brightspace', NULL
+                      e.source, NULL, 'exam'
                  FROM exams e JOIN courses c ON c.id = e.course_id
                 WHERE e.starts_at IS NOT NULL AND e.starts_at <> ''
                   AND substr(e.starts_at, 1, 10) >= ?
@@ -146,8 +146,11 @@ def build_standing_cards(cfg, conn, *, skip: list[ChangeCard] | None = None) -> 
     deadlines: list[tuple[dt.datetime, ChangeCard]] = []
     for r in sorted(rows, key=authority):
         cid, code, title, when, source, folder = r[1], r[2], r[3], r[4], r[5], r[6]
+        kind = r[7]
         if _norm(title) in have:
             continue
+        # Exams carry their real source too: miner-written rows hold wall time,
+        # and reading one as UTC shifted a 19:00 final to 14:00.
         naive_local = tz if source != "brightspace" else dt.timezone.utc
         day = _day(when, tz, naive_local)
         # One line per course per day, except when two DIFFERENT folders fall on
@@ -158,10 +161,13 @@ def build_standing_cards(cfg, conn, *, skip: list[ChangeCard] | None = None) -> 
         seen[(cid, day)] = folder or prev
         aid = r[0]
         inst = _instant(when, naive_local) or dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+        # Exams are not assignments: /assignments/{id} would use an exams.id
+        # against the assignments table. Send them to the schedule view.
+        href = (f"/courses/{cid}#schedule" if kind == "exam"
+                else f"/courses/{cid}/assignments/{aid}")
         deadlines.append((inst, ChangeCard(
-            "", cid, code, "assignment", str(title),
-            f"Due {_when(when, tz, naive_local)}",
-            f"/courses/{cid}/assignments/{aid}")))
+            "", cid, code, kind, str(title),
+            f"Due {_when(when, tz, naive_local)}", href)))
 
     # Soonest first: the list is read top-down under time pressure.
     deadlines.sort(key=lambda pair: pair[0])
