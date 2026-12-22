@@ -102,6 +102,9 @@ html, body {
   background: transparent;
   user-select: text;
   -webkit-user-select: text;
+  /* Sizes are set inline on every shell, so skipped shells keep their layout
+     box while the browser skips painting them. */
+  content-visibility: auto;
 }
 
 .pageless .pageShell {
@@ -443,15 +446,68 @@ input[type="range"] { accent-color: #4ade7f; }
     ];
   }
 
-  function zenRecolorRgb(r, g, b, keepImagesColor, pageBg) {
+  function liftRgbToLuma(r, g, b, targetLuma) {
+    if (pixelLumaChroma(r, g, b).luma >= targetLuma) return [r, g, b];
+    const [h, s, l] = rgbToHsl255(r, g, b);
+    let lo = l;
+    let hi = 1;
+    for (let i = 0; i < 10; i++) {
+      const mid = (lo + hi) / 2;
+      const [rr, gg, bb] = hslToRgb255(h, s, mid);
+      if (pixelLumaChroma(rr, gg, bb).luma >= targetLuma) hi = mid;
+      else lo = mid;
+    }
+    return hslToRgb255(h, s, hi);
+  }
+
+  // Dark containers (dark panels with light text) keep their dark fill so
+  // they do not flip to light panels. Their dark fill is lifted only enough
+  // to stay distinct from the Zen page shade.
+  function zenContainerRgb(r, g, b) {
+    return liftRgbToLuma(r, g, b, 34);
+  }
+
+  function zenRecolorRgb(r, g, b, keepImagesColor, pageBg, onDark = false) {
     if (pageBg?.isDark) {
       if (keepImagesColor) return [r, g, b];
       const gray = 0.299 * r + 0.587 * g + 0.114 * b;
       return [gray, gray, gray];
     }
+    if (onDark) {
+      // Foreground over a dark container stays light; dark accents are lifted
+      // instead of being inverted to dark text on the dark panel.
+      const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (!keepImagesColor) {
+        const v = gray >= 128 ? gray : 255 - gray;
+        return [v, v, v];
+      }
+      if (gray >= 128) return [r, g, b];
+      return liftRgbToLuma(r, g, b, Math.min(210, 255 - gray));
+    }
     if (keepImagesColor) {
       const [h, s, l] = rgbToHsl255(r, g, b);
-      return hslToRgb255(h, s, 1 - l);
+      const inverted = hslToRgb255(h, s, 1 - l);
+      // HSL lightness inversion ignores perceptual brightness: pure blue
+      // links and other mid-lightness saturated ink (L ~ 0.5) come back
+      // nearly unchanged, leaving dark text dark on the Zen background.
+      // Lift dark ink to the brightness grayscale inversion would give,
+      // keeping its hue and saturation.
+      const srcLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (srcLuma < 128 && pixelLumaChroma(inverted[0], inverted[1], inverted[2]).luma < 128) {
+        // Cap the lift so saturated ink stays visibly coloured (light blue
+        // rather than near-white) while still clearing 4.5:1 on the dark page.
+        const target = Math.min(180, 255 - srcLuma);
+        let lo = 1 - l;
+        let hi = 1;
+        for (let i = 0; i < 10; i++) {
+          const mid = (lo + hi) / 2;
+          const [rr, gg, bb] = hslToRgb255(h, s, mid);
+          if (pixelLumaChroma(rr, gg, bb).luma >= target) hi = mid;
+          else lo = mid;
+        }
+        return hslToRgb255(h, s, hi);
+      }
+      return inverted;
     }
     const gray = 0.299 * r + 0.587 * g + 0.114 * b;
     const inv = 255 - gray;
@@ -460,8 +516,8 @@ input[type="range"] { accent-color: #4ade7f; }
 
   const zenRecolorLutCache = new Map();
 
-  function getZenRecolorLut(keepImagesColor, pageBg) {
-    const key = `${keepImagesColor ? 1 : 0}:${pageBg?.isDark ? 1 : 0}`;
+  function getZenRecolorLut(keepImagesColor, pageBg, onDark = false) {
+    const key = `${keepImagesColor ? 1 : 0}:${pageBg?.isDark ? 1 : 0}:${onDark ? 1 : 0}`;
     if (zenRecolorLutCache.has(key)) return zenRecolorLutCache.get(key);
     const lut = new Uint8Array(32 * 32 * 32 * 3);
     for (let ri = 0; ri < 32; ri++) {
@@ -471,7 +527,7 @@ input[type="range"] { accent-color: #4ade7f; }
           const g = gi * 8 + 4;
           const b = bi * 8 + 4;
           const idx = (ri * 32 * 32 + gi * 32 + bi) * 3;
-          const [nr, ng, nb] = zenRecolorRgb(r, g, b, keepImagesColor, pageBg);
+          const [nr, ng, nb] = zenRecolorRgb(r, g, b, keepImagesColor, pageBg, onDark);
           lut[idx] = nr;
           lut[idx + 1] = ng;
           lut[idx + 2] = nb;
@@ -480,11 +536,6 @@ input[type="range"] { accent-color: #4ade7f; }
     }
     zenRecolorLutCache.set(key, lut);
     return lut;
-  }
-
-  function lookupZenRecolor(lut, r, g, b) {
-    const idx = ((r >> 3) * 32 * 32 + (g >> 3) * 32 + (b >> 3)) * 3;
-    return [lut[idx], lut[idx + 1], lut[idx + 2]];
   }
 
   function clearZenRecolorLutCache() {
@@ -512,16 +563,38 @@ input[type="range"] { accent-color: #4ade7f; }
   function detectCanvasBackground(d, w, h) {
     if (w < 3 || h < 3) return null;
     const border = Math.max(1, Math.floor(Math.min(w, h) * 0.02));
-    const samples = [];
+    // Parallel arrays keep the border sample loop from allocating an object per
+    // pixel; the median and matching math stay identical.
+    const rs = [];
+    const gs = [];
+    const bs = [];
+    const chromas = [];
+    const allR = [];
+    const allG = [];
+    const allB = [];
+    let borderPixels = 0;
+    let transparentBorder = 0;
     const sampleAt = (x, y) => {
+      borderPixels++;
       const i = (y * w + x) * 4;
-      if (d[i + 3] < 4) return;
+      if (d[i + 3] < 4) {
+        transparentBorder++;
+        return;
+      }
       const r = d[i];
       const g = d[i + 1];
       const b = d[i + 2];
-      const { luma, chroma } = pixelLumaChroma(r, g, b);
+      allR.push(r);
+      allG.push(g);
+      allB.push(b);
+      const max = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const min = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      const chroma = max - min;
       if (chroma > zen.paperChromaMax + 10) return;
-      samples.push({ r, g, b, luma, chroma });
+      rs.push(r);
+      gs.push(g);
+      bs.push(b);
+      chromas.push(chroma);
     };
 
     for (let y = 0; y < h; y++) {
@@ -531,26 +604,53 @@ input[type="range"] { accent-color: #4ade7f; }
         }
       }
     }
-    if (samples.length < 12) return null;
-
-    const r = Math.round(medianOf(samples.map((s) => s.r)));
-    const g = Math.round(medianOf(samples.map((s) => s.g)));
-    const b = Math.round(medianOf(samples.map((s) => s.b)));
-    const { luma, chroma } = pixelLumaChroma(r, g, b);
-    const isDark = luma < 128;
-    let matching = 0;
-    for (const sample of samples) {
-      if (sample.chroma > zen.paperChromaMax + 6) continue;
-      if (rgbDistance(sample.r, sample.g, sample.b, r, g, b) <= zen.bgRgbTol) matching++;
+    // A transparent-backed raster (e.g. PDF.js's black ink + alpha stencil for
+    // an image with a soft mask) already has its background removed: the only
+    // opaque border pixels are ink, so treating them as a dark page background
+    // would make pageless erase the whole drawing.
+    if (transparentBorder * 2 > borderPixels) return null;
+    if (rs.length >= 12) {
+      const r = Math.round(medianOf(rs));
+      const g = Math.round(medianOf(gs));
+      const b = Math.round(medianOf(bs));
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      const isDark = luma < 128;
+      let matching = 0;
+      for (let s = 0; s < rs.length; s++) {
+        if (chromas[s] > zen.paperChromaMax + 6) continue;
+        if (rgbDistance(rs[s], gs[s], bs[s], r, g, b) <= zen.bgRgbTol) matching++;
+      }
+      if (matching / rs.length >= zen.bgEdgeCoverageMin) {
+        return { r, g, b, luma, chroma, isDark };
+      }
     }
-    if (matching / samples.length < zen.bgEdgeCoverageMin) return null;
 
-    return { r, g, b, luma, chroma, isDark };
+    // Saturated dark slide backgrounds (deep blue, etc.) are rejected by the
+    // low-chroma paper sampler above; detect a uniform dark border separately.
+    if (allR.length >= 12) {
+      const r = Math.round(medianOf(allR));
+      const g = Math.round(medianOf(allG));
+      const b = Math.round(medianOf(allB));
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (luma < 96 && chroma > zen.paperChromaMax + 10) {
+        let near = 0;
+        for (let s = 0; s < allR.length; s++) {
+          if (rgbDistance(allR[s], allG[s], allB[s], r, g, b) <= 60) near++;
+        }
+        if (near / allR.length >= zen.bgEdgeCoverageMin) {
+          return { r, g, b, luma, chroma, isDark: true };
+        }
+      }
+    }
+    return null;
   }
 
   function isBackgroundPixel(r, g, b, a, pageBg) {
     if (a < 4) return true;
-    const { luma, chroma } = pixelLumaChroma(r, g, b);
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
 
     if (pageBg) {
       if (chroma > zen.paperChromaMax + (pageBg.isDark ? 12 : 4)) return false;
@@ -565,7 +665,8 @@ input[type="range"] { accent-color: #4ade7f; }
   // Tighter match for pageless transparency — avoids punching light grey text as paper.
   function isStrictPaperPixel(r, g, b, a, pageBg) {
     if (a < 4) return true;
-    const { luma, chroma } = pixelLumaChroma(r, g, b);
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
     if (chroma > zen.paperChromaMax) return false;
     if (pageBg) {
       if (rgbDistance(r, g, b, pageBg.r, pageBg.g, pageBg.b) > 24) return false;
@@ -603,7 +704,11 @@ input[type="range"] { accent-color: #4ade7f; }
         if (mask[p]) continue;
         const i = p * 4;
         if (d[i + 3] === 0) continue;
-        const { luma, chroma } = pixelLumaChroma(d[i], d[i + 1], d[i + 2]);
+        const fr = d[i];
+        const fg = d[i + 1];
+        const fb = d[i + 2];
+        const luma = 0.2126 * fr + 0.7152 * fg + 0.0722 * fb;
+        const chroma = Math.max(fr, fg, fb) - Math.min(fr, fg, fb);
         if (chroma > zen.haloChromaMax) continue;
 
         // Test the cheap per-pixel predicate before the 5x5 neighbourhood scan.
@@ -631,20 +736,34 @@ input[type="range"] { accent-color: #4ade7f; }
     return mask;
   }
 
-  function applyZenFilter(ctx, w, h, keepImagesColor, { pagelessRaster = false } = {}) {
+  function applyZenFilter(ctx, w, h, keepImagesColor, { pagelessRaster = false, forceOnDark = false } = {}) {
     const img = ctx.getImageData(0, 0, w, h);
     const d = img.data;
     const pageBg = detectCanvasBackground(d, w, h);
     const usePagelessRaster = state.pageless && pagelessRaster;
+    // Transparent light-glyph images sitting on a dark container keep their
+    // light foreground instead of being erased as paper. Dark stencil artwork
+    // uses the normal LUT so it still inverts to light ink.
+    let transparentForeground = false;
+    if (forceOnDark && !pageBg && w > 2 && h > 2) {
+      let opaque = 0;
+      let light = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 16) continue;
+        opaque++;
+        if (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2] >= 128) light++;
+      }
+      transparentForeground = opaque > 0 && light >= opaque * 0.6;
+    }
 
-    if (usePagelessRaster && w > 2 && h > 2) {
+    if (!transparentForeground && usePagelessRaster && w > 2 && h > 2) {
       // Fringe expansion eats text anti-aliasing; strict paper mask only in pageless raster pages.
       const bgMask = buildBackgroundMask(d, w, h, pageBg, { includeFringe: false, strictPaper: true });
       for (let p = 0; p < w * h; p++) {
         if (!bgMask[p]) continue;
         applyPaperTreatment(d, p * 4);
       }
-    } else if (state.pageless && w > 2 && h > 2) {
+    } else if (!transparentForeground && state.pageless && w > 2 && h > 2) {
       const bgMask = buildBackgroundMask(d, w, h, pageBg);
       for (let p = 0; p < w * h; p++) {
         if (!bgMask[p]) continue;
@@ -654,7 +773,8 @@ input[type="range"] { accent-color: #4ade7f; }
 
     // Scanned raster pages always invert; vector slides keep normal dark-bg handling.
     const recolorBg = (usePagelessRaster && pageBg) ? { ...pageBg, isDark: false } : pageBg;
-    const recolorLut = getZenRecolorLut(keepImagesColor, recolorBg);
+    const recolorLut = getZenRecolorLut(keepImagesColor, recolorBg, transparentForeground);
+    const pageless = state.pageless;
 
     for (let i = 0; i < d.length; i += 4) {
       const a = d[i + 3];
@@ -664,19 +784,23 @@ input[type="range"] { accent-color: #4ade7f; }
       const g = d[i + 1];
       const b = d[i + 2];
 
-      if (!state.pageless && isBackgroundPixel(r, g, b, a, pageBg)) {
+      if (!transparentForeground && !pageless && isBackgroundPixel(r, g, b, a, pageBg)) {
         applyPaperTreatment(d, i);
         continue;
       }
 
-      const [nr, ng, nb] = lookupZenRecolor(recolorLut, r, g, b);
+      // Scalar LUT reads avoid allocating a fresh [r, g, b] array per pixel.
+      const lutIdx = ((r >> 3) * 1024 + (g >> 3) * 32 + (b >> 3)) * 3;
+      const nr = recolorLut[lutIdx];
+      const ng = recolorLut[lutIdx + 1];
+      const nb = recolorLut[lutIdx + 2];
       d[i] = nr;
       d[i + 1] = ng;
       d[i + 2] = nb;
 
-      if (state.pageless && !usePagelessRaster && !pageBg?.isDark) {
-        const post = pixelLumaChroma(nr, ng, nb);
-        if (post.luma < 14) d[i + 3] = 0;
+      if (!transparentForeground && pageless && !usePagelessRaster && !pageBg?.isDark) {
+        const postLuma = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+        if (postLuma < 14) d[i + 3] = 0;
       }
     }
 
@@ -721,45 +845,265 @@ input[type="range"] { accent-color: #4ade7f; }
     return isBackgroundPixel(r, g, b, 255, pageBg);
   }
 
-  function detectSvgBackground(svg, viewport) {
+  let svgMeasureHost = null;
+
+  // getBBox()/getCTM() only return geometry while the svg is laid out, so park
+  // it off-screen for the synchronous measurement and detach it again.
+  function withSvgLaidOut(svg, viewport, fn) {
+    if (!svgMeasureHost) {
+      svgMeasureHost = document.createElement("div");
+      svgMeasureHost.setAttribute("aria-hidden", "true");
+      svgMeasureHost.style.cssText = "position:fixed;left:-10000px;top:0;visibility:hidden;pointer-events:none;overflow:hidden;";
+      document.body.appendChild(svgMeasureHost);
+    }
     const vw = parseFloat(svg.getAttribute("width")) || viewport?.width || 0;
     const vh = parseFloat(svg.getAttribute("height")) || viewport?.height || 0;
-    let best = null;
-    let bestArea = 0;
-
-    svg.querySelectorAll("rect").forEach((el) => {
-      if (el.closest("defs")) return;
-      const w = parseFloat(el.getAttribute("width") || 0);
-      const h = parseFloat(el.getAttribute("height") || 0);
-      const area = w * h;
-      if (area <= bestArea || !vw || !vh) return;
-      if (w < vw * 0.7 || h < vh * 0.7) return;
-      const fill = el.getAttribute("fill") || el.style?.fill;
-      const rgb = parseSvgPaint(fill);
-      if (!rgb) return;
-      const { luma, chroma } = pixelLumaChroma(rgb[0], rgb[1], rgb[2]);
-      if (chroma > zen.paperChromaMax + 8) return;
-      bestArea = area;
-      best = { r: rgb[0], g: rgb[1], b: rgb[2], luma, chroma, isDark: luma < 128 };
-    });
-
-    return best;
+    svgMeasureHost.style.width = `${vw}px`;
+    svgMeasureHost.style.height = `${vh}px`;
+    svgMeasureHost.appendChild(svg);
+    try {
+      return fn();
+    } finally {
+      svg.remove();
+    }
   }
 
-  function clearPageBackgroundRect(svg, viewport, pageBg) {
-    if (!pageBg) return;
-    const vw = parseFloat(svg.getAttribute("width")) || viewport?.width || 0;
-    const vh = parseFloat(svg.getAttribute("height")) || viewport?.height || 0;
-    svg.querySelectorAll("rect").forEach((el) => {
-      if (el.closest("defs")) return;
-      const w = parseFloat(el.getAttribute("width") || 0);
-      const h = parseFloat(el.getAttribute("height") || 0);
-      if (!vw || !vh || w < vw * 0.7 || h < vh * 0.7) return;
-      const fill = el.getAttribute("fill") || el.style?.fill;
-      if (!paintMatchesBackground(fill, pageBg)) return;
-      el.setAttribute("fill", "none");
-      el.setAttribute("fill-opacity", "0");
-      if (el.style) el.style.fill = "none";
+  function svgElementPageRect(el) {
+    let box;
+    try {
+      box = el.getBBox();
+    } catch (e) {
+      return null;
+    }
+    if (!box || !box.width || !box.height) return null;
+    const m = el.getCTM();
+    if (!m) return null;
+    const x1 = box.x;
+    const y1 = box.y;
+    const x2 = box.x + box.width;
+    const y2 = box.y + box.height;
+    const corners = [[x1, y1], [x2, y1], [x1, y2], [x2, y2]].map(([x, y]) => [
+      m.a * x + m.c * y + m.e,
+      m.b * x + m.d * y + m.f,
+    ]);
+    const minX = Math.min(...corners.map((p) => p[0]));
+    const maxX = Math.max(...corners.map((p) => p[0]));
+    const minY = Math.min(...corners.map((p) => p[1]));
+    const maxY = Math.max(...corners.map((p) => p[1]));
+    return { left: minX, top: minY, width: maxX - minX, height: maxY - minY };
+  }
+
+  function svgPaintFromLut(value, lut) {
+    if (!value || value === "none" || value.startsWith("url(")) return null;
+    const rgba = value.match(/^rgba\(([^)]+)\)$/i);
+    if (rgba) {
+      const parts = rgba[1].split(/[\s,/]+/).filter(Boolean);
+      if (parts.length >= 4 && parseFloat(parts[3]) === 0) return null;
+    }
+    const rgb = parseSvgPaint(value);
+    if (!rgb) return null;
+    const idx = ((rgb[0] >> 3) * 1024 + (rgb[1] >> 3) * 32 + (rgb[2] >> 3)) * 3;
+    return `rgb(${lut[idx]}, ${lut[idx + 1]}, ${lut[idx + 2]})`;
+  }
+
+  // Measures the page background and recolours vector paints in place with the
+  // same LUT the canvas/images use, so SVG Zen keeps the same colours and
+  // avoids putting a CSS filter on every element.
+  function prepareSvgZenStyle(svg, viewport, keepImagesColor) {
+    return withSvgLaidOut(svg, viewport, () => {
+      const vw = parseFloat(svg.getAttribute("width")) || viewport?.width || 0;
+      const vh = parseFloat(svg.getAttribute("height")) || viewport?.height || 0;
+      let pageBg = null;
+      let maxBgArea = 0;
+      const bgCandidates = [];
+      const rectCache = new Map();
+      const pageRect = (el) => {
+        if (!rectCache.has(el)) rectCache.set(el, svgElementPageRect(el));
+        return rectCache.get(el);
+      };
+      if (vw && vh) {
+        svg.querySelectorAll("rect, path, polygon, ellipse, circle").forEach((el) => {
+          if (el.closest("defs") || el.closest("image")) return;
+          const fill = el.getAttribute("fill") || el.style?.fill || getComputedStyle(el).fill;
+          const rgb = parseSvgPaint(fill);
+          if (!rgb) return;
+          const { luma, chroma } = pixelLumaChroma(rgb[0], rgb[1], rgb[2]);
+          if (chroma > zen.paperChromaMax + 8) return;
+          const rect = pageRect(el);
+          if (!rect || rect.width < vw * 0.7 || rect.height < vh * 0.7) return;
+          const area = rect.width * rect.height;
+          bgCandidates.push({ el, rgb, luma, chroma, area });
+          if (area > maxBgArea) maxBgArea = area;
+        });
+      }
+      // Full-page background layers can stack (white paper, a full-page matte,
+      // another white sheet). Use the topmost near-equal layer for the page
+      // colour, and treat all of those layers as paper.
+      let topBgEl = null;
+      if (bgCandidates.length) {
+        let chosen = bgCandidates[0];
+        for (const c of bgCandidates) {
+          if (c.area >= maxBgArea * 0.98) chosen = c;
+        }
+        topBgEl = chosen.el;
+        pageBg = {
+          r: chosen.rgb[0], g: chosen.rgb[1], b: chosen.rgb[2],
+          luma: chosen.luma, chroma: chosen.chroma, isDark: chosen.luma < 128,
+        };
+      }
+
+      // Only full-page background shapes are paper: white text or cards sitting
+      // on a coloured shape are foreground and must be recoloured, not erased.
+      const backgroundTouched = new WeakSet();
+      if (bgCandidates.length) {
+        const bgPaint = state.pageless ? "none" : `rgb(${zen.pageShade}, ${zen.pageShade}, ${zen.pageShade})`;
+        const bgOpacity = state.pageless ? "0" : "1";
+        for (const { el } of bgCandidates) {
+          el.setAttribute("fill", bgPaint);
+          el.setAttribute("fill-opacity", bgOpacity);
+          if (el.style) el.style.fill = bgPaint;
+          backgroundTouched.add(el);
+        }
+      }
+
+      // Anything painted before the topmost full-page paper sheet was hidden
+      // underneath it in the original. Suppress it in pageless mode too so
+      // transparent paper does not expose underlying background artwork.
+      if (state.pageless && topBgEl) {
+        svg.querySelectorAll("*").forEach((el) => {
+          if (el.closest("defs") || el === topBgEl || el.contains(topBgEl)) return;
+          if (el.compareDocumentPosition(topBgEl) & Node.DOCUMENT_POSITION_FOLLOWING) {
+            el.style.display = "none";
+          }
+        });
+      }
+
+      // Large dark filled shapes are containers (dark panels, banners, callout
+      // boxes), not ink. Keep them dark and flip their foreground to the
+      // on-dark LUT so dark-background/light-text designs stay that way.
+      const containers = [];
+      const containerEls = new WeakSet();
+      if (vw && vh) {
+        const pageArea = vw * vh;
+        svg.querySelectorAll("rect, path, polygon, ellipse, circle").forEach((el) => {
+          if (el.closest("defs") || el.closest("image") || backgroundTouched.has(el)) return;
+          const rect = pageRect(el);
+          if (!rect || rect.width < vw * 0.04 || rect.height < vh * 0.04) return;
+          if (rect.width * rect.height < pageArea * 0.003) return;
+          const cs = getComputedStyle(el);
+          const rgb = parseSvgPaint(cs.fill);
+          if (!rgb || parseFloat(cs.fillOpacity) < 0.8) return;
+          const { luma } = pixelLumaChroma(rgb[0], rgb[1], rgb[2]);
+          if (luma >= 100) return;
+          const container = { el, rect, rgb };
+          containers.push(container);
+          containerEls.add(el);
+        });
+      }
+
+      if (containers.length) {
+        svg.querySelectorAll("image").forEach((img) => {
+          if (img.closest("defs")) return;
+          const rect = pageRect(img);
+          if (!rect) return;
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          for (const c of containers) {
+            if (
+              cx >= c.rect.left - 1 && cx <= c.rect.left + c.rect.width + 1 &&
+              cy >= c.rect.top - 1 && cy <= c.rect.top + c.rect.height + 1
+            ) {
+              img.setAttribute("data-zen-on-dark", "1");
+              break;
+            }
+          }
+        });
+      }
+
+      const normalLut = getZenRecolorLut(keepImagesColor, pageBg);
+      const onDarkLut = containers.length ? getZenRecolorLut(keepImagesColor, pageBg, true) : null;
+      const rectsClose = (a, b) => (
+        Math.abs(a.left - b.left) <= 3 &&
+        Math.abs(a.top - b.top) <= 3 &&
+        Math.abs(a.width - b.width) <= 3 &&
+        Math.abs(a.height - b.height) <= 3
+      );
+      // Snapshot computed paints before changing any of them: children inherit
+      // fill/stroke from their groups, so a live read after a parent update
+      // would recolour the same inherited colour twice.
+      const jobs = [];
+      svg.querySelectorAll("path, rect, polygon, circle, ellipse, line, polyline, text, tspan, use, g").forEach((el) => {
+        if (el.closest("defs") || el.closest("image") || backgroundTouched.has(el) || containerEls.has(el)) return;
+        const cs = getComputedStyle(el);
+        const fill = cs.fill;
+        const stroke = cs.stroke;
+        if ((!fill || fill === "none") && (!stroke || stroke === "none")) return;
+        const rect = pageRect(el);
+        let onDark = false;
+        let borderContainer = null;
+        if (rect && containers.length) {
+          const isText = el.localName === "text" || el.localName === "tspan";
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          for (const c of containers) {
+            let inRect;
+            if (isText) {
+              // Text can overflow a dark panel: classify the whole text box
+              // on any overlap so spilled lines stay light rather than
+              // flipping dark on the dark page.
+              inRect = (
+                rect.left < c.rect.left + c.rect.width &&
+                rect.left + rect.width > c.rect.left &&
+                rect.top < c.rect.top + c.rect.height &&
+                rect.top + rect.height > c.rect.top
+              );
+            } else {
+              inRect = (
+                cx >= c.rect.left - 1 && cx <= c.rect.left + c.rect.width + 1 &&
+                cy >= c.rect.top - 1 && cy <= c.rect.top + c.rect.height + 1
+              );
+            }
+            if (!inRect) continue;
+            if (!isText && (!fill || fill === "none") && rectsClose(rect, c.rect)) {
+              borderContainer = c;
+            } else if (isText) {
+              onDark = true;
+            } else {
+              // Coloured light panels inside a dark container are nested
+              // surfaces (cards, screenshots), so let the normal LUT invert
+              // them; neutral foreground marks and white figures stay light.
+              const paintRgb = parseSvgPaint(fill !== "none" ? fill : stroke);
+              const neutral = paintRgb && pixelLumaChroma(paintRgb[0], paintRgb[1], paintRgb[2]).chroma <= zen.paperChromaMax + 8;
+              onDark = Boolean(neutral);
+            }
+            break;
+          }
+        }
+        jobs.push({ el, fill, stroke, onDark, borderContainer });
+      });
+
+      for (const c of containers) {
+        const [cr, cg, cb] = zenContainerRgb(c.rgb[0], c.rgb[1], c.rgb[2]);
+        const paint = `rgb(${cr}, ${cg}, ${cb})`;
+        c.el.setAttribute("fill", paint);
+        if (c.el.style) c.el.style.fill = paint;
+      }
+      for (const job of jobs) {
+        if (job.borderContainer) {
+          const srgb = parseSvgPaint(job.stroke);
+          if (srgb) {
+            const [sr, sg, sb] = zenContainerRgb(srgb[0], srgb[1], srgb[2]);
+            job.el.style.stroke = `rgb(${sr}, ${sg}, ${sb})`;
+          }
+          continue;
+        }
+        const lut = job.onDark ? onDarkLut : normalLut;
+        const fill = svgPaintFromLut(job.fill, lut);
+        if (fill) job.el.style.fill = fill;
+        const stroke = svgPaintFromLut(job.stroke, lut);
+        if (stroke) job.el.style.stroke = stroke;
+      }
+      return pageBg;
     });
   }
 
@@ -805,18 +1149,6 @@ input[type="range"] { accent-color: #4ade7f; }
     }
   }
 
-  function clearBackgroundSvgPaints(svg, pageBg) {
-    const paintAttrs = ["fill", "stroke"];
-    svg.querySelectorAll("*").forEach((el) => {
-      for (const attr of paintAttrs) {
-        const val = el.getAttribute(attr) || el.style?.[attr];
-        if (!paintMatchesBackground(val, pageBg)) continue;
-        el.setAttribute(attr, "none");
-        if (attr === "fill") el.setAttribute("fill-opacity", "0");
-        if (el.style) el.style[attr] = "none";
-      }
-    });
-  }
 
   async function applyZenToSvgImages(svg, keepImagesColor, { pagelessRaster = false } = {}) {
     const images = [...svg.querySelectorAll("image")];
@@ -824,7 +1156,8 @@ input[type="range"] { accent-color: #4ade7f; }
       const href = img.getAttribute("href") || img.getAttribute("xlink:href");
       if (!href || href.startsWith("#")) return;
 
-      const cacheKey = `${keepImagesColor ? 1 : 0}:${state.pageless ? 1 : 0}:${pagelessRaster ? 1 : 0}:${href}`;
+      const onDarkImage = img.getAttribute("data-zen-on-dark") === "1";
+      const cacheKey = `${keepImagesColor ? 1 : 0}:${state.pageless ? 1 : 0}:${pagelessRaster ? 1 : 0}:${onDarkImage ? 1 : 0}:${href}`;
       const cached = state.svgImageZenCache.get(cacheKey);
       if (cached) {
         img.setAttribute("href", cached);
@@ -848,7 +1181,7 @@ input[type="range"] { accent-color: #4ade7f; }
         imageEl.src = href;
       });
       ctx.drawImage(imageEl, 0, 0, w, h);
-      applyZenFilter(ctx, w, h, keepImagesColor, { pagelessRaster });
+      applyZenFilter(ctx, w, h, keepImagesColor, { pagelessRaster, forceOnDark: onDarkImage });
       const dataUrl = canvas.toDataURL("image/png");
       state.svgImageZenCache.set(cacheKey, dataUrl);
       // Both keys and values are full data URLs, so an unbounded map grows with
@@ -873,24 +1206,16 @@ input[type="range"] { accent-color: #4ade7f; }
 
   async function applySvgZenStyle(svg, keepImagesColor, viewport) {
     svg.style.filter = "";
-    const pageBg = detectSvgBackground(svg, viewport);
     const pagelessRaster = state.pageless && svgNeedsPagelessRasterZen(svg, viewport);
 
-    if (state.pageless) {
-      clearPageBackgroundRect(svg, viewport, pageBg);
-    } else {
-      clearBackgroundSvgPaints(svg, pageBg);
-    }
+    const pageBg = prepareSvgZenStyle(svg, viewport, keepImagesColor);
 
     await applyZenToSvgImages(svg, keepImagesColor, { pagelessRaster });
 
+    // Images the canvas pass could not rewrite still fall back to CSS filters.
     const monoFilter = zen.filterMono;
     const colorFilter = zen.filterKeepHue;
-    const vectorFilter = pageBg?.isDark
-      ? (keepImagesColor ? "" : zen.filterGrayscale)
-      : monoFilter;
     const imageFilter = keepImagesColor ? colorFilter : monoFilter;
-
     svg.querySelectorAll("image").forEach((img) => {
       if (img.getAttribute("href")?.startsWith("data:")) return;
       if (pageBg?.isDark) {
@@ -898,19 +1223,6 @@ input[type="range"] { accent-color: #4ade7f; }
         return;
       }
       applySvgElementFilter(img, imageFilter);
-    });
-
-    const vectorTags = "path, rect, polygon, circle, ellipse, line, polyline, text, tspan, use";
-    svg.querySelectorAll(vectorTags).forEach((el) => {
-      if (el.closest("image")) return;
-      applySvgElementFilter(el, vectorFilter);
-    });
-
-    svg.querySelectorAll("g").forEach((group) => {
-      if (group.closest("defs")) return;
-      if (group.querySelector("image")) return;
-      if (group.querySelector(vectorTags)) return;
-      applySvgElementFilter(group, vectorFilter);
     });
   }
 
@@ -959,18 +1271,41 @@ input[type="range"] { accent-color: #4ade7f; }
     if (!state.pdfDoc) {
       return { page: state.currentPage || 1, element: null, distance: Infinity };
     }
+    const count = Math.min(container.children.length, state.pdfDoc.numPages);
+    if (count === 0) {
+      return { page: state.currentPage || 1, element: null, distance: Infinity };
+    }
     const centerY = window.scrollY + window.innerHeight / 2;
+
+    // Page shells are appended in page order, so binary-search on their
+    // centers instead of walking every shell in a 1,000-page document.
+    let lo = 0;
+    let hi = count - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const el = container.children[mid];
+      const pageCenter = el.offsetTop + el.offsetHeight / 2;
+      if (pageCenter < centerY) lo = mid + 1;
+      else hi = mid - 1;
+    }
+
+    // Dual-page rows share a top edge, so check a small neighborhood around the
+    // insertion point and keep the earlier page on ties like the linear scan.
     let page = state.currentPage || 1;
     let bestEl = null;
     let bestDist = Infinity;
-    for (let i = 1; i <= state.pdfDoc.numPages; i++) {
-      const el = document.getElementById(`page-${i}`);
-      if (!el) continue;
+    const from = Math.max(0, lo - 2);
+    const to = Math.min(count - 1, lo + 2);
+    for (let i = from; i <= to; i++) {
+      const el = container.children[i];
+      if (!el || !el.id) continue;
+      const pageNo = Number.parseInt(el.id.replace("page-", ""), 10);
+      if (!pageNo) continue;
       const pageCenter = el.offsetTop + el.offsetHeight / 2;
       const dist = Math.abs(pageCenter - centerY);
       if (dist < bestDist) {
         bestDist = dist;
-        page = i;
+        page = pageNo;
         bestEl = el;
       }
     }
@@ -1149,9 +1484,22 @@ input[type="range"] { accent-color: #4ade7f; }
     state.pageCache.set(pageNumber, page);
     if (state.pageCache.size > perf.maxCachePages) {
       const firstKey = state.pageCache.keys().next().value;
-      if (firstKey) state.pageCache.delete(firstKey);
+      if (firstKey) {
+        const evicted = state.pageCache.get(firstKey);
+        state.pageCache.delete(firstKey);
+        if (!state.inFlightPages.has(firstKey)) cleanupPageProxy(evicted);
+      }
     }
     return page;
+  }
+
+  function cleanupPageProxy(page) {
+    if (!page || typeof page.cleanup !== "function") return;
+    try {
+      page.cleanup();
+    } catch (_) {
+      // Best-effort release; a torn-down proxy is already clean.
+    }
   }
 
   function getViewportScale() {
@@ -1489,6 +1837,45 @@ input[type="range"] { accent-color: #4ade7f; }
     shell.appendChild(canvas);
   }
 
+  // PDF.js inlines a @font-face rule into every SVG it builds, creating a fresh
+  // blob URL for the same font on each page. Keep one document-level stylesheet
+  // and one rule per font so pages share them.
+  let svgFontFaceStyle = null;
+  const svgFontFaceRules = new Map();
+
+  function getSvgFontFaceStyle() {
+    if (svgFontFaceStyle && svgFontFaceStyle.isConnected) return svgFontFaceStyle;
+    svgFontFaceStyle = document.createElement("style");
+    svgFontFaceStyle.id = "svgFontFaces";
+    document.head.appendChild(svgFontFaceStyle);
+    return svgFontFaceStyle;
+  }
+
+  function createSvgFontUrl(font, forceDataSchema) {
+    if (!forceDataSchema && typeof URL !== "undefined" && typeof URL.createObjectURL === "function" && typeof Blob !== "undefined") {
+      return URL.createObjectURL(new Blob([font.data], { type: font.mimetype || "" }));
+    }
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < font.data.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, font.data.subarray(i, i + chunk));
+    }
+    return `data:${font.mimetype || ""};base64,${btoa(binary)}`;
+  }
+
+  function shareSvgFontFaces(svgGfx) {
+    svgGfx.addFontStyle = function addFontStyle(font) {
+      if (!font.data) {
+        throw new Error('addFontStyle: No font data available, ensure that the "fontExtraProperties" API parameter is set.');
+      }
+      if (svgFontFaceRules.has(font.loadedName)) return;
+      const url = createSvgFontUrl(font, this.forceDataSchema);
+      const rule = `@font-face { font-family: "${font.loadedName}"; src: url(${url}); }\n`;
+      svgFontFaceRules.set(font.loadedName, rule);
+      getSvgFontFaceStyle().textContent += rule;
+    };
+  }
+
   async function renderSvgLayer(page, viewport, shell, pageNo = 0) {
     if (typeof pdfjsLib === "undefined" || typeof pdfjsLib.SVGGraphics !== "function") {
       throw new Error("PDF.js SVGGraphics is unavailable");
@@ -1500,6 +1887,7 @@ input[type="range"] { accent-color: #4ade7f; }
     if (pageNo) void getSharedTextContent(page, pageNo).catch(() => {});
     const svgGfx = new pdfjsLib.SVGGraphics(page.commonObjs, page.objs);
     svgGfx.embedFonts = true;
+    shareSvgFontFaces(svgGfx);
     const svg = await svgGfx.getSVG(opList, viewport);
     svg.classList.add("pageSvg");
     svg.setAttribute("width", `${viewport.width}`);
@@ -1659,6 +2047,9 @@ input[type="range"] { accent-color: #4ade7f; }
     if (state.pageObserver) state.pageObserver.observe(placeholder);
     state.renderedPages.delete(pageNumber);
     state.renderedPagesMru = state.renderedPagesMru.filter((p) => p !== pageNumber);
+    if (!state.inFlightPages.has(pageNumber)) {
+      cleanupPageProxy(state.pageCache.get(pageNumber));
+    }
   }
 
   function unloadPage(pageNumber) {
@@ -2281,6 +2672,8 @@ input[type="range"] { accent-color: #4ade7f; }
        if (e.key === 'r' && !e.ctrlKey) { state.rotation = (state.rotation + 90) % 360; await adjustScaleToMode(); await resetAndRender(); alignFitWidthView(); e.preventDefault(); return; }
        if (e.key === 'z') {
          state.zenMode = !state.zenMode;
+         // Normal mode goes back to paginated layout; Zen defaults to pageless.
+         state.pageless = state.zenMode;
          await applyViewerModeChange({ adjustScale: true });
          e.preventDefault();
          return;
@@ -2359,6 +2752,11 @@ input[type="range"] { accent-color: #4ade7f; }
      state.pdfDoc = await pdfjsLib.getDocument({
         url: file,
         withCredentials: urlSendCredentials,
+        // SVGGraphics needs the font data to inline @font-face rules; without
+        // this flag page 1 throws and every page falls back to canvas.
+        fontExtraProperties: true,
+        // Unimplemented-operator warnings are noise for a local reader.
+        verbosity: 0,
       }).promise;
 
     state.largeDoc = state.pdfDoc.numPages >= perf.largeDocPages;
